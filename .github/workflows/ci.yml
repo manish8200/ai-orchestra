@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# a newer push to the same branch or pull request replaces the run in progress
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     name: ${{ matrix.os }} / Python ${{ matrix.python }}
@@ -15,8 +20,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-latest]
         python: ["3.10", "3.12", "3.13"]
+        # macOS runners are the scarce ones on the free plan; one Python version covers the platform
+        include:
+          - os: macos-latest
+            python: "3.12"
     steps:
       - uses: actions/checkout@v4
         with:
