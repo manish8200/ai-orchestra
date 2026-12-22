@@ -1,0 +1,7 @@
+{"$schema":"http://json-schema.org/draft-07/schema#","title":"Orchestra agent result","type":"object",
+ "required":["task_id","agent","status","summary","findings","decisions","evidence","files_affected","blocking_issues","next_action","confidence_limits"],
+ "properties":{"task_id":{"type":"string"},"agent":{"type":"string"},"status":{"enum":["success","failed","blocked","needs_input"]},
+ "summary":{"type":"string"},"findings":{"type":"array"},"decisions":{"type":"array"},"evidence":{"type":"array"},
+ "files_affected":{"type":"array"},"blocking_issues":{"type":"array"},"next_action":{"type":"string"},
+ "confidence_limits":{"type":"string"},
+ "decision":{"enum":["APPROVED","APPROVED_WITH_NON_BLOCKING_SUGGESTIONS","CHANGES_REQUIRED","BLOCKED"]}}}
