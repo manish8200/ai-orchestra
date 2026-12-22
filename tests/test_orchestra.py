@@ -601,6 +601,20 @@ class TestCLI(Base):
         self.assertIn("WHAT", self.cli("report")[1])
         self.assertEqual(self.cli("status")[1]["tasks"], {"done": 1})
 
+    def test_finding_resolve_command(self):
+        full_success(self)
+        self.wf.add_tasks([task("qa1", "qa", ("tests/**",)), task("qa1-fix1", parent_task_id="qa1"),
+                           task("qa2", "qa", ("tests/**",))])
+        for tid, role, kw in (("qa1", "qa", {"findings": [{"severity": "HIGH", "category": "security"}]}),
+                              ("qa1-fix1", "developer", {"files": ["src/a.py"]}), ("qa2", "qa", {})):
+            self.wf.start_task(tid); self.wf.finish_task(tid, result(tid, role, **kw))
+        code, _, err = self.cli("finding-resolve", "qa1", "0", "--by", "qa1-fix1", "--resolution", "fixed")
+        self.assertEqual(code, 1)
+        self.assertIn("must be a finished qa", err)
+        code, o, _ = self.cli("finding-resolve", "qa1", "0", "--by", "qa2", "--resolution", "fixed")
+        self.assertEqual((code, o), (0, {"resolved": "qa1#0"}))
+        self.assertEqual(self.cli("gates")[1]["verdict"], "SUCCESS")
+
     def test_init_profile_override_is_checked(self):
         code, o, _ = self.cli("init", "x", "--complexity", "low", "--risk", "high", "--profile", "quick")
         self.assertEqual((code, o["profile"]), (0, "DEEP"))

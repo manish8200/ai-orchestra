@@ -44,6 +44,8 @@ def build_parser():
     add("approve", s("scope"), s("--note", default=""))
     add("objection-add", s("file"))
     add("objection-resolve", s("id"), s("--resolution", required=True), s("--evidence", required=True))
+    add("finding-resolve", s("task_id"), s("index", type=int), s("--by", required=True),
+        s("--resolution", required=True))
     add("debate")
     add("checkpoint", s("name"))
     add("resume")
@@ -128,6 +130,8 @@ def run(a):
     if c == "objection-resolve":
         wf.resolve_objection(a.id, a.resolution, a.evidence)
         return out({"ok": True})
+    if c == "finding-resolve":
+        return out({"resolved": wf.resolve_finding(a.task_id, a.index, a.by, a.resolution)})
     if c == "debate":
         return out({"round": wf.next_debate_round()})
     if c == "checkpoint":

@@ -9,4 +9,4 @@ Enforced in code, not in prose:
 - Debate rounds and task attempts are capped.
 - State is saved atomically after each change; events are appended to `events.jsonl`; checkpoints store a content hash of the working tree.
 
-Profiles: QUICK (developer, executor), STANDARD (planner, developer, executor, qa, senior-reviewer; add architect/challenger when design choices exist), DEEP (all seven), REVIEW_ONLY (senior-reviewer), PLAN_ONLY (planner, architect, challenger).
+Profiles: QUICK (developer, executor), STANDARD (planner, developer, executor, qa, senior-reviewer), DEEP (all seven), REVIEW_ONLY (senior-reviewer), PLAN_ONLY (planner, architect, challenger).

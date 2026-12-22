@@ -88,6 +88,86 @@ class TestScenarios(Base):
         self.assertTrue(r["_injection_flags"])
         self.assertNotEqual(lib.evaluate_gates(self.wf)[0], "SUCCESS")
 
+    def security_finding_from_qa(self):
+        full_success(self)
+        self.wf.add_tasks([task("qa1", "qa", ("tests/**",))])
+        self.wf.start_task("qa1")
+        self.wf.finish_task("qa1", result("qa1", "qa", findings=[
+            {"severity": "LOW", "category": "tests", "title": "naming"},
+            {"severity": "HIGH", "category": "security", "title": "SQL injection in orders query"}]))
+        g = lib.evaluate_gates(self.wf)[1]["security"]
+        self.assertFalse(g["passed"])
+        self.assertIn("qa1#1", g["detail"])
+
+    def finish(self, tid, role="developer", **kw):
+        self.wf.start_task(tid)
+        self.wf.finish_task(tid, result(tid, role, **kw))
+
+    def test_security_finding_cleared_after_fix_and_reverification(self):
+        self.security_finding_from_qa()
+        fix = lib.remediation_task(self.wf, "qa1", "security: SQL injection", "developer")
+        self.assertEqual(fix["allowed_paths"], ["src/**"])  # the developer's approved scope, not QA's tests/**
+        self.wf.add_tasks([fix, task("qa2", "qa", ("tests/**",))])
+        self.finish(fix["task_id"], files=["src/a.py"])
+        self.finish("qa2", "qa")
+        self.assertEqual(self.wf.resolve_finding("qa1", 1, "qa2", "parameterized the query"), "qa1#1")
+        self.assertEqual(lib.evaluate_gates(self.wf)[0], "SUCCESS")
+        self.assertEqual(self.wf.data["finding_resolutions"]["qa1#1"]["fixes"], [fix["task_id"]])
+
+    def test_verifier_that_still_sees_the_problem_keeps_the_gate_failing(self):
+        self.security_finding_from_qa()
+        self.wf.add_tasks([task("qa1-fix1", parent_task_id="qa1"), task("qa2", "qa", ("tests/**",))])
+        self.finish("qa1-fix1", files=["src/a.py"])
+        self.finish("qa2", "qa", findings=[{"severity": "HIGH", "category": "security", "title": "still injectable"}])
+        self.wf.resolve_finding("qa1", 1, "qa2", "parameterized the query")
+        self.assertEqual(lib.evaluate_gates(self.wf)[0], "BLOCKED")
+
+    def test_finding_resolution_needs_a_fix_and_a_later_verifier(self):
+        self.security_finding_from_qa()
+        self.wf.add_tasks([task("qa-early", "qa", ("tests/**",)), task("qa1-fix1", parent_task_id="qa1"),
+                           task("exe2", "executor", ()), task("qa-late", "qa", ("tests/**",))])
+        self.finish("qa-early", "qa")
+        with self.assertRaisesRegex(lib.OrchestraError, "no finished fix"):
+            self.wf.resolve_finding("qa1", 1, "qa-early", "fixed")
+        self.wf.start_task("qa-late")  # starts before the fix is done
+        self.finish("qa1-fix1", files=["src/a.py"])
+        self.wf.finish_task("qa-late", result("qa-late", "qa"))
+        with self.assertRaisesRegex(lib.OrchestraError, "no finished fix"):
+            self.wf.resolve_finding("qa1", 1, "qa-late", "fixed")
+        self.finish("exe2", "executor")
+        with self.assertRaisesRegex(lib.OrchestraError, "must be a finished qa"):
+            self.wf.resolve_finding("qa1", 1, "exe2", "fixed")
+        with self.assertRaisesRegex(lib.OrchestraError, "no finding"):
+            self.wf.resolve_finding("qa1", 5, "qa-late", "fixed")
+        self.assertFalse(lib.evaluate_gates(self.wf)[1]["security"]["passed"])
+
+    def test_agent_cannot_mark_its_own_finding_resolved(self):
+        full_success(self)
+        self.wf.add_tasks([task("qa1", "qa", ("tests/**",))])
+        self.finish("qa1", "qa", findings=[{"severity": "CRITICAL", "category": "security", "resolved": True}])
+        self.assertEqual(lib.evaluate_gates(self.wf)[0], "BLOCKED")
+
+    def test_fix_scope_follows_the_role_that_makes_it(self):
+        self.to_impl()
+        self.wf.add_tasks([task("dev"), task("dev2", paths=("lib/**",)), task("rev", "senior-reviewer", ())])
+        self.finish("dev", files=["src/a.py"])
+        self.finish("dev2", files=["lib/b.py"])
+        self.finish("rev", "senior-reviewer", decision="CHANGES_REQUIRED")
+        fix = lib.remediation_task(self.wf, "rev", "review: changes required", "developer")
+        self.assertEqual(fix["allowed_paths"], ["lib/**", "src/**"])
+        self.wf.add_tasks([fix])
+        self.finish(fix["task_id"], files=["src/a.py"])
+        again = lib.remediation_task(self.wf, fix["task_id"], "tests failed", "developer")
+        self.assertEqual(again["allowed_paths"], ["lib/**", "src/**"])
+        same = lib.remediation_task(self.wf, "dev2", "tests failed", "developer")
+        self.assertEqual(same["allowed_paths"], ["lib/**"])
+
+    def test_fix_without_an_approved_scope_for_its_role_is_refused(self):
+        self.to_impl()
+        self.wf.add_tasks([task("rev", "senior-reviewer", ())])
+        self.finish("rev", "senior-reviewer", decision="CHANGES_REQUIRED")
+        with self.assertRaisesRegex(lib.OrchestraError, "no finished developer task"):
+            lib.remediation_task(self.wf, "rev", "review: changes required", "developer")
 
 if __name__ == "__main__":
     unittest.main()

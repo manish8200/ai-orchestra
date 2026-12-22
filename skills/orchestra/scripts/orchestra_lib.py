@@ -41,6 +41,8 @@ for _s in _ACTIVE:
 
 ROLES = ["planner", "architect", "developer", "executor", "challenger", "qa", "senior-reviewer"]
 AGENT_NAMES = {r: f"orchestra-{r}" for r in ROLES}
+# roles independent enough to confirm that a fix removed a finding
+VERIFIERS = ("qa", "senior-reviewer", "challenger")
 PLUGIN = "ai-orchestra"
 
 DEFAULT_CONFIG = {
@@ -433,6 +435,7 @@ class Workflow:
         t["attempts"] += 1
         t["status"] = "running"
         t["started"] = time.time()
+        t["start_seq"] = self._tick()
         self.save()
         self.event("task_start", agent=AGENT_NAMES[t["role"]], task=tid, action="start", result="ok")
 
@@ -442,12 +445,57 @@ class Workflow:
         t["status"] = "done" if valid["status"] == "success" else valid["status"]
         t["result"] = valid
         dur = time.time() - t.pop("started", time.time())
+        t["finish_seq"] = self._tick()
         self.data["evidence"].extend({"task": tid, **e} if isinstance(e, dict) else {"task": tid, "ref": e}
                                      for e in valid["evidence"])
         self.save()
         self.event("task_end", agent=valid["agent"], task=tid, action="finish", duration=round(dur, 2),
                    result=valid["status"])
         return valid
+
+    def _tick(self):
+        # ordering of task starts and finishes; wall-clock time is too coarse on some systems
+        self.data["seq"] = self.data.get("seq", 0) + 1
+        return self.data["seq"]
+
+    def _fixes(self, tid, before):
+        """Finished remediation tasks for tid (fixes of fixes included) that ended before seq `before`."""
+        tasks = self.data["tasks"]
+
+        def descends(t):
+            seen = set()
+            while t.get("parent_task_id") and t["task_id"] not in seen:
+                seen.add(t["task_id"])
+                if t["parent_task_id"] == tid:
+                    return True
+                t = tasks.get(t["parent_task_id"], {})
+            return False
+        return sorted(k for k, t in tasks.items()
+                      if t["status"] == "done" and descends(t) and t.get("finish_seq", 0) < before)
+
+    # findings
+    def resolve_finding(self, tid, index, by, resolution):
+        """Mark finding `index` of task tid resolved. Allowed only when a fix task for tid has
+        finished and a verifier task that started after that fix has finished too; if the
+        verifier still sees the problem, its own finding keeps the gate failing."""
+        t = self.data["tasks"][tid]
+        findings = (t.get("result") or {}).get("findings", [])
+        if not 0 <= index < len(findings) or not isinstance(findings[index], dict):
+            raise OrchestraError(f"task {tid} has no finding {index}")
+        if not resolution.strip():
+            raise OrchestraError("finding resolution needs a description of the fix")
+        v = self.data["tasks"][by]
+        if v["role"] not in VERIFIERS or v["status"] != "done":
+            raise OrchestraError(f"{by} must be a finished qa, senior-reviewer or challenger task")
+        fixes = self._fixes(tid, v.get("start_seq", 0))
+        if not fixes:
+            raise OrchestraError(f"no finished fix task for {tid} before {by} started")
+        key = f"{tid}#{index}"
+        self.data.setdefault("finding_resolutions", {})[key] = {
+            "by": by, "fixes": fixes, "resolution": redact(resolution), "at": now()}
+        self.save()
+        self.event("finding_resolved", task=tid, action=f"{key} verified by {by}", result="ok")
+        return key
 
     # objections
     def add_objection(self, obj):
@@ -657,10 +705,13 @@ def remediation_task(wf, tid, failure_text, route):
     prior = [f["excerpt"] for f in wf.data["failures"].get(tid, [])][:-1]
     n = sum(1 for k in wf.data["tasks"] if k.startswith(f"{tid}-fix")) + 1
     paths = orig["allowed_paths"]
-    if route in ("developer", "qa") and not paths:
-        # the failing task (e.g. a build) wrote nothing; the fix needs the scope of the work it built
+    if route in ("developer", "qa") and (route != orig["role"] or not paths):
+        # the failing task's scope belongs to another role (a build, a QA or review finding), so the
+        # fix gets the scope already approved for the role that will make it
         paths = sorted({p for t in wf.data["tasks"].values() if t["role"] == route and t["status"] == "done"
                         for p in t["allowed_paths"]})
+        if not paths:
+            raise OrchestraError(f"no finished {route} task defines a scope for this fix; ask the user")
     return {
         "task_id": f"{tid}-fix{n}", "parent_task_id": tid, "role": route, "workflow_id": wf.id,
         "objective": f"Fix failure of {tid}: {orig['objective']}",
@@ -679,7 +730,6 @@ def evaluate_gates(wf):
     d = wf.data
     tasks = d["tasks"].values()
     gates = {}
-    results = [t.get("result", {}) for t in tasks if t.get("result")]
     required_acc = d.get("acceptance_criteria", [])
     met = set(d.get("acceptance_met", []))
     gates["acceptance"] = _gate(bool(required_acc) and all(a in met for a in required_acc),
@@ -695,10 +745,12 @@ def evaluate_gates(wf):
             last = ev[-1] if ev else None
             gates[name] = _gate(bool(last) and last.get("exit_code") == 0,
                                 "no execution evidence" if not last else f"last exit code {last.get('exit_code')}")
-    blocking = [f for r in results for f in r.get("findings", [])
+    # a `resolved` flag inside an agent's own result is ignored: only resolve_finding clears a finding
+    resolved = d.get("finding_resolutions", {})
+    blocking = [f"{t['task_id']}#{i}" for t in tasks for i, f in enumerate((t.get("result") or {}).get("findings", []))
                 if isinstance(f, dict) and str(f.get("severity", "")).upper() in ("CRITICAL", "HIGH")
-                and not f.get("resolved") and str(f.get("category", "")).lower() == "security"]
-    gates["security"] = _gate(not blocking, f"{len(blocking)} blocking security finding(s)")
+                and str(f.get("category", "")).lower() == "security" and f"{t['task_id']}#{i}" not in resolved]
+    gates["security"] = _gate(not blocking, f"{len(blocking)} blocking security finding(s): {', '.join(blocking)}")
     reviewer = [t for t in tasks if t["role"] == "senior-reviewer" and t.get("result")]
     need_review = d["profile"] in ("STANDARD", "DEEP", "REVIEW_ONLY")
     if need_review:

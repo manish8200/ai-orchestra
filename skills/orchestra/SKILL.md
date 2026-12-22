@@ -53,6 +53,8 @@ On any failure: `retry-controller retry <task> --failure-file <log>`.
 - `remediate` → `retry-controller remediate ...` builds the targeted task (objective, failure, previous attempts); `transition REMEDIATING`, send it to the named role, then re-run only the affected validation.
 - `escalate` / `stop` → `transition BLOCKED` (or `FAILED`) and tell the user why. Never retry destructive or unauthorized operations.
 
+A CRITICAL/HIGH security finding stays open until you run `workflow-state finding-resolve <task> <index> --by <verifier> --resolution "<fix>"` (the `gates` detail names open findings as `<task>#<index>`). The tool accepts it only when a fix task for that finding's task has finished and `<verifier>` is a QA, senior-reviewer or challenger task that started after the fix and finished; if the verifier still reports the problem, its own finding keeps the gate failing. `remediate` gives a fix sent to another role (a QA or reviewer finding sent to the developer, a failed build) the scope already approved for that role, and refuses when that role has none; then ask the user instead of inventing a scope.
+
 ## 9. Final gate
 Record acceptance results (`accept "<criterion>"` only for criteria with evidence), then `workflow-state gates`. In a git repository the scope gate compares changed files with the allowed paths of completed developer/qa tasks, so any stray edit fails it. Verdicts: SUCCESS, PARTIALLY_COMPLETED, BLOCKED, FAILED. You may not report SUCCESS unless the tool says so. Move to the matching terminal state (`COMPLETED`, ...).
 
