@@ -1,0 +1,22 @@
+{
+  "name": "ai-orchestra",
+  "version": "0.1.0",
+  "description": "Multi-agent engineering workflow for Claude Code: plans, designs, challenges, implements, builds, tests and independently reviews a change with seven guarded subagents and deterministic quality gates.",
+  "author": {
+    "name": "HaritTech"
+  },
+  "homepage": "https://github.com/manish8200/ai-orchestra",
+  "repository": "https://github.com/manish8200/ai-orchestra",
+  "license": "Apache-2.0",
+  "keywords": [
+    "multi-agent",
+    "orchestration",
+    "code-review",
+    "quality-gates",
+    "workflow",
+    "subagents"
+  ],
+  "network": {
+    "hosts": []
+  }
+}

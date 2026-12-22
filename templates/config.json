@@ -4,11 +4,10 @@
     "max_debate_rounds": 2,
     "max_remediation_rounds": 3,
     "max_concurrent_agents": 3,
-    "workflow_timeout_seconds": 7200,
-    "token_budget": null,
-    "cost_budget_usd": null
+    "workflow_timeout_seconds": 7200
   },
   "retry": {"base_delay_seconds": 2.0, "max_delay_seconds": 60.0, "jitter": 0.25},
-  "approvals": {"require_plan_approval": true},
-  "commands": {"build": null, "test": null, "lint": null}
+  "commands": {"build": null, "test": null, "lint": null},
+  "restricted_paths": [],
+  "denied_commands": []
 }

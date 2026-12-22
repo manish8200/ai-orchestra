@@ -13,7 +13,7 @@ def out(obj):
 
 
 def read_json(arg):
-    return json.loads(sys.stdin.read() if arg == "-" else Path(arg).read_text())
+    return json.loads(sys.stdin.read() if arg == "-" else Path(arg).read_text(encoding="utf-8"))
 
 
 def wf_of(a):
@@ -142,7 +142,7 @@ def run(a):
         return out({"validated": wf.data["snapshots"]["validated"]})
     if c == "scope-set":
         f = wf.project / ".orchestra/scope.json"
-        cur = json.loads(f.read_text()) if f.is_file() else {}
+        cur = json.loads(f.read_text(encoding="utf-8")) if f.is_file() else {}
         for pth in a.paths:
             lib.validate_task({"workflow_id": wf.id, "task_id": "x", "role": a.role, "objective": "x",
                                "allowed_paths": [pth], "acceptance_criteria": [], "allowed_tools": [],
@@ -169,25 +169,39 @@ def run(a):
         wf.save()
         return out({"ok": True})
     if c == "unauthorized":
-        wf.data["unauthorized_changes"] = a.paths
+        wf.data["unauthorized_changes"] = sorted(set(wf.data.get("unauthorized_changes", [])) | set(a.paths))
         wf.save()
         return out({"ok": True})
     if c == "gates":
         verdict, gates = lib.evaluate_gates(wf)
         return out({"verdict": verdict, "gates": gates})
     if c == "retry":
-        text = Path(a.failure_file).read_text()
+        text = Path(a.failure_file).read_text(encoding="utf-8", errors="replace")
         return out(lib.decide_retry(wf, a.task_id, text, a.destructive))
     if c == "remediate":
-        text = Path(a.failure_file).read_text()
+        text = Path(a.failure_file).read_text(encoding="utf-8", errors="replace")
         return out(lib.remediation_task(wf, a.task_id, text, a.route))
     if c == "report":
         print(lib.report(wf, a.detailed))
         return
 
 
+# helper name -> subcommand it is fixed to (None: any subcommand except approve)
+TOOLS = {"workflow-state": None, "context-manager": None, "retry-controller": None,
+         "validate-result": ["validate"], "report-generator": ["report"], "approve": ["approve"]}
+
+
 def main(argv=None, prefix=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    tool = "workflow-state"
+    if argv[:1] == ["--tool"] and len(argv) > 1:
+        tool, argv = argv[1], argv[2:]
+        if tool not in TOOLS:
+            print(json.dumps({"error": f"unknown tool: {tool}"}), file=sys.stderr)
+            return 2
+        prefix = TOOLS[tool]
     if prefix:
         # global options may precede the subcommand; insert prefix after them
         i = 0
@@ -195,10 +209,18 @@ def main(argv=None, prefix=None):
             i += 2
         argv[i:i] = prefix
     a = build_parser().parse_args(argv)
+    if a.cmd == "approve" and tool != "approve":
+        # approval must come from the user: the skill pre-allows the other helpers but not
+        # `approve`, so Claude Code asks the user before it runs
+        print(json.dumps({"error": "approvals are recorded only with the approve helper"}), file=sys.stderr)
+        return 1
     try:
         run(a)
-    except (lib.OrchestraError, json.JSONDecodeError, FileNotFoundError) as e:
+    except (lib.OrchestraError, json.JSONDecodeError, OSError) as e:
         print(json.dumps({"error": str(e)}), file=sys.stderr)
+        return 1
+    except KeyError as e:
+        print(json.dumps({"error": f"unknown id: {e.args[0]}"}), file=sys.stderr)
         return 1
     return 0
 

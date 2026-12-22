@@ -9,9 +9,10 @@ import orchestra_lib as lib  # noqa: E402
 
 
 def main(stdin=None, stdout=None):
-    stdin, stdout = stdin or sys.stdin, stdout or sys.stdout
+    stdout = stdout or sys.stdout
     try:
-        event = json.loads(stdin.read())
+        # Claude Code sends UTF-8; the Windows console code page would garble non-ASCII paths
+        event = json.loads(stdin.read() if stdin else sys.stdin.buffer.read().decode("utf-8"))
         if event.get("hook_event_name") == "PreToolUse":
             reason = lib.guard_decision(event, event.get("cwd") or ".")
             if reason:

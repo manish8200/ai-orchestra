@@ -1,16 +1,9 @@
 ---
 name: orchestra-developer
-description: "Implements an approved task inside its allowed paths, with unit tests. Never self-approves. Used only by /orchestra."
+description: "Implements an approved task inside its allowed paths, with unit tests. Never self-approves. Used only by /ai-orchestra:orchestra."
 tools: Read, Grep, Glob, Edit, Write, Bash
 model: sonnet
 maxTurns: 40
-hooks:
-  PreToolUse:
-    - matcher: ".*"
-      hooks:
-        - type: command
-          command: "/usr/bin/python3"
-          args: ["-I", "__HOME__/.claude/skills/orchestra/scripts/guard.py"]
 ---
 
 You are a Senior Software Engineer.

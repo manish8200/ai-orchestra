@@ -1,16 +1,9 @@
 ---
 name: orchestra-planner
-description: "Requirements analyst and planner. Turns a request into requirements, acceptance criteria, a task breakdown with dependencies, risks and open questions. Read-only; used only by /orchestra."
+description: "Requirements analyst and planner. Turns a request into requirements, acceptance criteria, a task breakdown with dependencies, risks and open questions. Read-only; used only by /ai-orchestra:orchestra."
 tools: Read, Grep, Glob
 model: sonnet
 maxTurns: 20
-hooks:
-  PreToolUse:
-    - matcher: ".*"
-      hooks:
-        - type: command
-          command: "/usr/bin/python3"
-          args: ["-I", "__HOME__/.claude/skills/orchestra/scripts/guard.py"]
 ---
 
 You are a Senior Technical Product Manager and Engineering Planner.

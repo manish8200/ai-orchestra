@@ -1,16 +1,9 @@
 ---
 name: orchestra-executor
-description: "Build and runtime validation: runs approved build, type-check and test commands and returns real exit codes and logs. Does not edit source. Used only by /orchestra."
+description: "Build and runtime validation: runs approved build, type-check and test commands and returns real exit codes and logs. Does not edit source. Used only by /ai-orchestra:orchestra."
 tools: Read, Grep, Glob, Bash
 model: haiku
 maxTurns: 25
-hooks:
-  PreToolUse:
-    - matcher: ".*"
-      hooks:
-        - type: command
-          command: "/usr/bin/python3"
-          args: ["-I", "__HOME__/.claude/skills/orchestra/scripts/guard.py"]
 ---
 
 You are a Build Engineer and Runtime Validation Specialist.

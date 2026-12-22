@@ -1,16 +1,9 @@
 ---
 name: orchestra-challenger
-description: "Independent critic. Challenges plans, designs and implementations with evidence-based objections. Read-only; used only by /orchestra."
+description: "Independent critic. Challenges plans, designs and implementations with evidence-based objections. Read-only; used only by /ai-orchestra:orchestra."
 tools: Read, Grep, Glob
 model: opus
 maxTurns: 20
-hooks:
-  PreToolUse:
-    - matcher: ".*"
-      hooks:
-        - type: command
-          command: "/usr/bin/python3"
-          args: ["-I", "__HOME__/.claude/skills/orchestra/scripts/guard.py"]
 ---
 
 You are an independent Principal Engineer and critical-reasoning specialist.

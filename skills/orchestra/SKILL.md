@@ -8,7 +8,7 @@ allowed-tools: Agent, Read, Grep, Glob, Bash("${CLAUDE_SKILL_DIR}/scripts/workfl
 
 # Orchestra
 
-You are the orchestrator. The main session is the only place that delegates: child agents never spawn agents. You coordinate; the seven `orchestra-*` subagents do the work. You do not edit source files and you do not run builds or tests yourself.
+You are the orchestrator. The main session is the only place that delegates: child agents never spawn agents. You coordinate; the seven `ai-orchestra:orchestra-*` subagents do the work (pass these names as the Agent tool's subagent type; `init` lists the ones the profile uses). You do not edit source files and you do not run builds or tests yourself.
 
 Request: $ARGUMENTS
 
@@ -28,7 +28,6 @@ Pause on request with `workflow-state transition PAUSED`.
 Read only what you need to classify: complexity, risk, affected modules (low|medium|high). Run
 `workflow-state init "<requirement>" --complexity C --risk R [--profile P] [--mode PLAN_ONLY|REVIEW_ONLY]`, then `transition DISCOVERING`. The output lists which agents the profile uses; do not call agents outside it.
 Check `context-manager ctx-get <module>` for existing summaries; refresh stale ones. Pass agents references (paths, summaries), never whole files or this conversation.
-If `aisoc claude-code status` says not installed, tell the user once that independent AISOC enforcement is off and only native permissions and the Orchestra guard apply.
 
 ## 2. Plan and design
 `transition PLANNING`; invoke `orchestra-planner`, then (profiles that include it, when design decisions exist) `transition ARCHITECTING` and `orchestra-architect`. Every invocation, of any role, is a task: register it with `add-tasks`, `start` it, put the full contract in the agent's prompt (agents cannot read `.orchestra/`), and `finish` it with the result (see [agent-contracts](references/agent-contracts.md)). Validate every result with `validate-result result <file> --task <taskfile>` before using it; a rejected result is a failed attempt. Record acceptance criteria with `workflow-state acceptance ...` and decisions with `decision`.
@@ -37,13 +36,13 @@ If `aisoc claude-code status` says not installed, tell the user once that indepe
 If the profile has `orchestra-challenger` (and the design has meaningful decisions): `transition CHALLENGING`, invoke it on the plan and architecture. Register each objection (`objection-add`). Route planning objections to the planner and architectural ones to the architect, demand evidence, then `objection-resolve`. At most `debate` rounds (the tool enforces it). Unresolved CRITICAL objections block implementation; escalate to the user. You arbitrate unresolved non-blocking ones.
 
 ## 4. Approval
-`transition AWAITING_APPROVAL`. Show the user a short design: what changes, why, how, files/modules, risks, infrastructure impact. Stop and wait. Only after the user says yes, run `workflow-state approve plan`. Other operations that need their own approval (see [security-policy](references/security-policy.md)) are asked for separately; never infer approval. If an agent discovers a requirement that changes the plan, pause and ask again.
+`transition AWAITING_APPROVAL`. Show the user a short design: what changes, why, how, files/modules, risks, infrastructure impact. Stop and wait. Only after the user says yes, run `${CLAUDE_SKILL_DIR}/scripts/approve plan`. It is deliberately not pre-allowed, so Claude Code asks the user to confirm it; never record an approval any other way. Other operations that need their own approval (see [security-policy](references/security-policy.md)) are asked for separately; never infer approval. If an agent discovers a requirement that changes the plan, pause and ask again.
 
 ## 5. Implement
 `transition IMPLEMENTING`. Write tasks with `add-tasks` (a JSON array of full task contracts on stdin `-`), check `ready`, set write scope per role with `scope-set developer <globs>` (the guard blocks writes without it), `start <task>`, invoke agents (up to the concurrency limit, several Agent calls in one message for parallel tasks), `finish <task> <resultfile>`. Tasks with overlapping paths are serialized for you; for risky parallel writes use `isolation: worktree`. `checkpoint <stage>` after each stage. `workflow-state transition` rejects illegal moves; do not work around errors.
 
 ## 6. Build and run
-`transition EXECUTING`; invoke `orchestra-executor` with the build/test commands from project config or detected. Record real results: `workflow-state evidence build --command "<cmd>" --exit-code N`. On failure see §8.
+`transition EXECUTING`; invoke `orchestra-executor` with the build/test commands from project config or detected. The build and test gates count only the evidence in the executor's validated result (`finish`); `workflow-state evidence` adds notes, not gate evidence. On failure see §8.
 
 ## 7. Independent validation
 `transition VALIDATING`, then QA and the senior reviewer on the same unchanged snapshot (run `workflow-state validated` right before invoking them, then invoke both in parallel). `transition REVIEWING` if needed. For DEEP or high-risk work invoke the challenger again on the implementation. Any code change after this point invalidates the snapshot: re-validate.

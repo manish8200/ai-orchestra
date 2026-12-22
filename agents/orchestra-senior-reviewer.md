@@ -1,16 +1,9 @@
 ---
 name: orchestra-senior-reviewer
-description: "Independent final code review of an immutable change snapshot. Returns APPROVED, APPROVED_WITH_NON_BLOCKING_SUGGESTIONS, CHANGES_REQUIRED or BLOCKED. Read-only; used only by /orchestra."
+description: "Independent final code review of an immutable change snapshot. Returns APPROVED, APPROVED_WITH_NON_BLOCKING_SUGGESTIONS, CHANGES_REQUIRED or BLOCKED. Read-only; used only by /ai-orchestra:orchestra."
 tools: Read, Grep, Glob, Bash
 model: opus
 maxTurns: 30
-hooks:
-  PreToolUse:
-    - matcher: ".*"
-      hooks:
-        - type: command
-          command: "/usr/bin/python3"
-          args: ["-I", "__HOME__/.claude/skills/orchestra/scripts/guard.py"]
 ---
 
 You are a Principal Software Engineer doing an independent final review.

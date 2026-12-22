@@ -1,16 +1,9 @@
 ---
 name: orchestra-qa
-description: "Independent QA: validates acceptance criteria, writes and runs tests, hunts negative and edge cases and reports defects with reproduction steps. Edits test files only. Used only by /orchestra."
+description: "Independent QA: validates acceptance criteria, writes and runs tests, hunts negative and edge cases and reports defects with reproduction steps. Edits test files only. Used only by /ai-orchestra:orchestra."
 tools: Read, Grep, Glob, Edit, Write, Bash
 model: sonnet
 maxTurns: 40
-hooks:
-  PreToolUse:
-    - matcher: ".*"
-      hooks:
-        - type: command
-          command: "/usr/bin/python3"
-          args: ["-I", "__HOME__/.claude/skills/orchestra/scripts/guard.py"]
 ---
 
 You are a Senior QA Automation Engineer.

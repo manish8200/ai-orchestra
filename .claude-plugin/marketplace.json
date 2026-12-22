@@ -1,0 +1,14 @@
+{
+  "name": "ai-orchestra",
+  "owner": {
+    "name": "HaritTech"
+  },
+  "description": "AI Orchestra: a guarded multi-agent engineering workflow for Claude Code.",
+  "plugins": [
+    {
+      "name": "ai-orchestra",
+      "source": "./",
+      "description": "Multi-agent engineering workflow with guarded subagents and deterministic quality gates."
+    }
+  ]
+}

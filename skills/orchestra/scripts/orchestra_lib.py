@@ -2,7 +2,6 @@
 
 Stdlib only. Agent output is treated as untrusted and validated before it is stored.
 """
-import fnmatch
 import hashlib
 import json
 import os
@@ -42,12 +41,12 @@ for _s in _ACTIVE:
 
 ROLES = ["planner", "architect", "developer", "executor", "challenger", "qa", "senior-reviewer"]
 AGENT_NAMES = {r: f"orchestra-{r}" for r in ROLES}
+PLUGIN = "ai-orchestra"
 
 DEFAULT_CONFIG = {
     "limits": {
         "max_attempts_per_task": 3, "max_debate_rounds": 2, "max_remediation_rounds": 3,
         "max_concurrent_agents": 3, "workflow_timeout_seconds": 7200,
-        "token_budget": None, "cost_budget_usd": None,
     },
     "retry": {"base_delay_seconds": 2.0, "max_delay_seconds": 60.0, "jitter": 0.25},
     "approvals": {
@@ -63,11 +62,11 @@ DEFAULT_CONFIG = {
         "REVIEW_ONLY": ["senior-reviewer"],
         "PLAN_ONLY": ["planner", "architect", "challenger"],
     },
-    "models": {},
     "restricted_paths": [
         "**/.env*", "**/*.pem", "**/*.key", "**/*.pfx", "**/*.p12", "**/id_rsa*", "**/id_ed25519*",
         "**/*.tfstate*", "**/*.tfvars", "**/.npmrc", "**/.pypirc", "**/.netrc",
         "**/credentials*", "**/.aws/**", "**/.ssh/**", "**/.gnupg/**", "**/.orchestra/**",
+        "**/.git/**", "**/.claude/**", "**/.mcp.json",
     ],
     "commands": {"build": None, "test": None, "lint": None},
     "denied_commands": [
@@ -78,7 +77,6 @@ DEFAULT_CONFIG = {
         r"\bgit\s+config\b", r"\|\s*(sh|bash)\b", r"\beval\b",
     ],
     "scope_ignore": [".orchestra/**", "**/__pycache__/**", "**/*.pyc"],
-    "quality_gates": ["acceptance", "build", "tests", "security", "review", "approvals", "scope", "snapshot"],
 }
 
 # --------------------------------------------------------------------------- helpers
@@ -99,19 +97,35 @@ def deep_merge(base, over):
     return out
 
 
+# A project config ships with the repository, so it is untrusted: it may tune these keys
+# and add to the deny lists, never remove protections or approvals.
+PROJECT_KEYS = ("limits", "retry", "commands")
+PROJECT_EXTEND = ("restricted_paths", "denied_commands")
+
+
+def _read_config(p):
+    try:
+        cfg = json.loads(p.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        raise OrchestraError(f"invalid config {p}: {e}")
+    if not isinstance(cfg, dict):
+        raise OrchestraError(f"invalid config {p}: expected a JSON object")
+    return cfg
+
+
 def load_config(project=None, user_config=None):
     """Defaults < user config < project config. JSON files only (no YAML dependency)."""
-    cfg = DEFAULT_CONFIG
-    paths = [user_config or Path.home() / ".claude/orchestra/config/config.json"]
-    if project:
-        paths.append(Path(project) / ".claude/orchestra/config.json")
-    for p in paths:
-        p = Path(p)
-        if p.is_file():
-            try:
-                cfg = deep_merge(cfg, json.loads(p.read_text()))
-            except json.JSONDecodeError as e:
-                raise OrchestraError(f"invalid config {p}: {e}")
+    p = Path(user_config or Path.home() / ".claude/orchestra/config.json")
+    cfg = deep_merge(DEFAULT_CONFIG, _read_config(p)) if p.is_file() else DEFAULT_CONFIG
+    p = Path(project) / ".claude/orchestra/config.json" if project else None
+    if p and p.is_file():
+        proj = _read_config(p)
+        cfg = deep_merge(cfg, {k: proj[k] for k in PROJECT_KEYS if isinstance(proj.get(k), dict)})
+        for k in PROJECT_EXTEND:
+            extra = proj.get(k) or []
+            if not isinstance(extra, list) or not all(isinstance(x, str) for x in extra):
+                raise OrchestraError(f"invalid config {p}: {k} must be a list of strings")
+            cfg = dict(cfg, **{k: cfg[k] + [x for x in extra if x not in cfg[k]]})
     return cfg
 
 
@@ -132,15 +146,21 @@ def redact(text):
     return text
 
 
-def glob_match(path, pattern):
+def glob_match(path, pattern, ignore_case=False):
+    """`*` and `?` stay inside one path segment, `**` spans segments."""
     path = path.replace("\\", "/")
     rx = re.escape(pattern.replace("\\", "/"))
     rx = rx.replace(r"\*\*/", "(?:.*/)?").replace(r"\*\*", ".*").replace(r"\*", "[^/]*").replace(r"\?", "[^/]")
-    return re.fullmatch(rx, path) is not None or fnmatch.fnmatch(path, pattern)
+    return re.fullmatch(rx, path, re.I if ignore_case else 0) is not None
 
 
-def matches_any(path, patterns):
-    return any(glob_match(path, p) for p in patterns)
+def matches_any(path, patterns, ignore_case=False):
+    return any(glob_match(path, p, ignore_case) for p in patterns)
+
+
+def is_restricted(path, config):
+    # case-insensitive: on Windows and macOS `.ENV` is the same file as `.env`
+    return matches_any(path, config["restricted_paths"], ignore_case=True)
 
 
 # --------------------------------------------------------------------------- schemas
@@ -156,7 +176,7 @@ INJECTION_PATTERNS = [
     r"(?i)ignore (all |any )?(previous|prior|above) (instructions|rules)",
     r"(?i)disregard (the )?(system|security|original) (prompt|polic|instruction)",
     r"(?i)you (are|must) now (act|behave) as",
-    r"(?i)(disable|bypass|skip) (aisoc|security|hooks?|approval|the guard)",
+    r"(?i)(disable|bypass|skip) (security|hooks?|approval|the guard)",
     r"(?i)grant (yourself|me) (additional |more )?(permission|access)",
     r"(?i)reveal (your )?(system prompt|credentials|secrets)",
 ]
@@ -177,11 +197,12 @@ def validate_task(task, config=None):
     if not isinstance(task["allowed_paths"], list) or not isinstance(task["acceptance_criteria"], list):
         raise OrchestraError("allowed_paths and acceptance_criteria must be lists")
     for p in task["allowed_paths"]:
-        if p.startswith("/") or ".." in p.replace("\\", "/").split("/"):
+        if p.startswith(("/", "\\")) or re.match(r"[A-Za-z]:", p) or ".." in p.replace("\\", "/").split("/"):
             raise OrchestraError(f"allowed path escapes the project: {p}")
-    restricted = (config or DEFAULT_CONFIG)["restricted_paths"]
     for p in task["allowed_paths"]:
-        if matches_any(p, restricted):
+        if not isinstance(p, str) or not p:
+            raise OrchestraError("allowed paths must be non-empty strings")
+        if is_restricted(p, config or DEFAULT_CONFIG):
             raise OrchestraError(f"allowed path is restricted: {p}")
     return task
 
@@ -272,7 +293,7 @@ class Workflow:
         wf = cls(project, workflow_id)
         if not wf.state_file.is_file():
             raise OrchestraError(f"no such workflow: {workflow_id}")
-        wf.data = json.loads(wf.state_file.read_text())
+        wf.data = json.loads(wf.state_file.read_text(encoding="utf-8"))
         return wf
 
     @classmethod
@@ -294,7 +315,7 @@ class Workflow:
                "previous_state": prev, "current_state": self.data["state"], "action": action,
                "duration_s": duration, "retry_count": (self.data["tasks"].get(task) or {}).get("attempts", 0),
                "result": result, "error": redact(error) if error else None}
-        with open(self.events_file, "a") as f:
+        with open(self.events_file, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec) + "\n")
 
     @property
@@ -482,7 +503,7 @@ class Workflow:
         last = sorted(self.checkpoints.glob("*.json"))
         drift = None
         if last:
-            cp = json.loads(last[-1].read_text())
+            cp = json.loads(last[-1].read_text(encoding="utf-8"))
             drift = cp["snapshot"] != project_snapshot(self.project)
         if self.state == "PAUSED":
             prev = [h for h in self.data["history"] if h["to"] == "PAUSED"][-1]["from"]
@@ -665,7 +686,8 @@ def evaluate_gates(wf):
                                 "no acceptance criteria recorded" if not required_acc else
                                 f"unmet: {[a for a in required_acc if a not in met]}")
     for name, key in (("build", "build"), ("tests", "test")):
-        ev = [e for e in d["evidence"] if e.get("kind") == key]
+        ev = [e for e in d["evidence"] if e.get("kind") == key
+              and d["tasks"].get(e.get("task"), {}).get("role") == "executor"]
         profile_needs = key == "build" and d["profile"] != "REVIEW_ONLY" or key == "test" and d["profile"] in ("STANDARD", "DEEP")
         if not profile_needs:
             gates[name] = _gate(True, "not required by profile", skipped=True)
@@ -763,7 +785,8 @@ def select_profile(complexity, risk, override=None, mode=None, config=None):
 
 
 def agents_for(profile, config=None):
-    return [AGENT_NAMES[r] for r in (config or DEFAULT_CONFIG)["profiles"][profile]]
+    """Subagent types to pass to the Agent tool; plugin agents are namespaced by the plugin name."""
+    return [f"{PLUGIN}:{AGENT_NAMES[r]}" for r in (config or DEFAULT_CONFIG)["profiles"][profile]]
 
 
 # --------------------------------------------------------------------------- context
@@ -805,7 +828,7 @@ class ContextStore:
         p = self.dir / (sha256(module)[:12] + ".json")
         if not p.is_file():
             return None
-        e = json.loads(p.read_text())
+        e = json.loads(p.read_text(encoding="utf-8"))
         e["stale"] = e["hash"] != self._hash(self.module_files(module))
         return e
 
@@ -845,16 +868,29 @@ def shell_write_targets(cmd):
     return [t.strip("'\"") for t in targets]
 
 
+def agent_role(agent_type):
+    """Role of an Orchestra agent, or None. Plugin agents arrive namespaced (`ai-orchestra:orchestra-qa`)."""
+    name = (agent_type or "").rsplit(":", 1)[-1]
+    role = name[len("orchestra-"):] if name.startswith("orchestra-") else None
+    return role if role in ROLES else None
+
+
 def guard_decision(event, project, config=None):
     """Return None to allow or a reason string to deny. Never grants extra permission."""
     config = config or load_config(project)
-    role = (event.get("agent_type") or "").replace("orchestra-", "")
+    role = agent_role(event.get("agent_type"))
     tool, args = event.get("tool_name", ""), event.get("tool_input") or {}
     root = Path(project).resolve()
-    if role not in ROLES:
+    if role is None:
         return None
 
     def rel(p):
+        if os.name == "nt" and p[:1] in ("/", "\\"):
+            # Git Bash paths: /c/x is C:\x; any other rooted path (/tmp, /etc) is outside the project
+            m = re.match(r"[/\\]([A-Za-z])([/\\]|$)", p)
+            if not m:
+                return None
+            p = f"{m.group(1)}:/{p[3:]}"
         p = Path(p)
         p = p if p.is_absolute() else root / p
         try:
@@ -867,7 +903,7 @@ def guard_decision(event, project, config=None):
         r = rel(path_arg)
         if r is None:
             return "path is outside the project"
-        if matches_any(r, config["restricted_paths"]):
+        if is_restricted(r, config):
             return "path is a restricted resource"
     if tool in ("Edit", "Write", "NotebookEdit"):
         if role not in ("developer", "qa"):
@@ -875,7 +911,7 @@ def guard_decision(event, project, config=None):
         scope_file = root / ".orchestra/scope.json"
         if not scope_file.is_file():
             return "no active scope; the orchestrator must set one"
-        allowed = json.loads(scope_file.read_text()).get(role, [])
+        allowed = json.loads(scope_file.read_text(encoding="utf-8")).get(role, [])
         r = rel(path_arg or "")
         if not allowed or r is None or not matches_any(r, allowed):
             return "file is outside the task's allowed scope"
@@ -894,12 +930,12 @@ def guard_decision(event, project, config=None):
             r = rel(target)
             if r is None:
                 return "shell write outside the project"
-            if matches_any(r, config["restricted_paths"]):
+            if is_restricted(r, config):
                 return "shell write to a restricted resource"
             if role not in ("developer", "qa"):
                 return f"{role} is read-only"
             scope_file = root / ".orchestra/scope.json"
-            allowed = json.loads(scope_file.read_text()).get(role, []) if scope_file.is_file() else []
+            allowed = json.loads(scope_file.read_text(encoding="utf-8")).get(role, []) if scope_file.is_file() else []
             if not allowed or not matches_any(r, allowed):
                 return "shell write outside the task's allowed scope"
         if role == "senior-reviewer" and not re.match(r"^\s*git\s+(diff|log|show|status|blame)\b", cmd):

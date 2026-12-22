@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 import sys
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skill/orchestra/scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/orchestra/scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import orchestra_lib as lib  # noqa: E402
 from test_orchestra import task, result, full_success, Base  # noqa: E402
