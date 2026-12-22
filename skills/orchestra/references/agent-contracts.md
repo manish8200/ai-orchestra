@@ -14,4 +14,7 @@ Extra rules checked by `validate-result`:
 - senior-reviewer needs `decision` ∈ APPROVED, APPROVED_WITH_NON_BLOCKING_SUGGESTIONS, CHANGES_REQUIRED, BLOCKED.
 - challenger findings need decision_challenged, reason, evidence, severity, impact, alternative, resolution_conditions.
 - Findings that should count for the security gate carry severity CRITICAL or HIGH and category `security` (case does not matter).
+- severity is one of CRITICAL, HIGH, MEDIUM, LOW, INFORMATIONAL (any case; INFO is accepted as INFORMATIONAL).
+- files_affected lists only files the agent changed, as project-relative paths; read-only roles leave it empty.
+- A rejected result is a failed attempt: `finish` returns the task to `retry` (or `failed` after the last attempt).
 - status success with blocking_issues is rejected. Instruction-like text is flagged as a possible injection.

@@ -169,5 +169,53 @@ class TestScenarios(Base):
         with self.assertRaisesRegex(lib.OrchestraError, "no finished developer task"):
             lib.remediation_task(self.wf, "rev", "review: changes required", "developer")
 
+    def test_severity_aliases_and_case_are_normalized(self):
+        self.to_impl()
+        self.wf.add_tasks([task("dev")])
+        self.wf.start_task("dev")
+        r = self.wf.finish_task("dev", result("dev", findings=[{"severity": "info"}, {"severity": "High", "category": "style"}]))
+        self.assertEqual([f["severity"] for f in r["findings"]], ["INFORMATIONAL", "HIGH"])
+        with self.assertRaisesRegex(lib.OrchestraError, "invalid severity"):
+            lib.validate_result(result("x", findings=[{"severity": "urgent"}]))
+
+    def test_rejected_result_is_a_failed_attempt_that_can_be_retried(self):
+        self.to_impl()
+        self.wf.add_tasks([task("dev")])
+        for attempt in (1, 2, 3):
+            self.wf.start_task("dev")
+            with self.assertRaises(lib.OrchestraError):
+                self.wf.finish_task("dev", result("dev", files=["docs/out.md"]))
+            self.assertEqual(self.wf.data["tasks"]["dev"]["attempts"], attempt)
+        self.assertEqual(self.wf.data["tasks"]["dev"]["status"], "failed")
+        with self.assertRaises(lib.OrchestraError):
+            self.wf.start_task("dev")
+
+    def test_finish_needs_a_running_task(self):
+        self.to_impl()
+        self.wf.add_tasks([task("dev")])
+        with self.assertRaisesRegex(lib.OrchestraError, "not running"):
+            self.wf.finish_task("dev", result("dev"))
+        self.finish("dev", files=["src/a.py"])
+        with self.assertRaisesRegex(lib.OrchestraError, "not running"):
+            self.wf.finish_task("dev", result("dev", status="failed"))
+        self.assertEqual(self.wf.data["tasks"]["dev"]["status"], "done")
+
+    def test_technical_retry_makes_the_task_startable_again(self):
+        self.to_impl()
+        self.wf.add_tasks([task("exe", "executor", ())])
+        self.wf.start_task("exe")
+        d = lib.decide_retry(self.wf, "exe", "HTTP 503 Service temporarily unavailable")
+        self.assertEqual(d["action"], "retry_technical")
+        self.wf.start_task("exe")
+        self.assertEqual(self.wf.data["tasks"]["exe"]["attempts"], 2)
+
+    def test_report_shows_executor_evidence_not_qa_runs(self):
+        full_success(self)
+        self.wf.add_tasks([task("qa1", "qa", ("tests/**",))])
+        self.finish("qa1", "qa", evidence=[{"kind": "test", "command": f"qa run {i}", "exit_code": 0} for i in range(4)])
+        text = lib.report(self.wf)
+        self.assertIn("build: `make` exit 0", text)
+        self.assertNotIn("qa run", text)
+
 if __name__ == "__main__":
     unittest.main()

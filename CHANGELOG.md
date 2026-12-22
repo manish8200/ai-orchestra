@@ -12,5 +12,9 @@ First public release, packaged as a Claude Code plugin with its own marketplace.
 - `.git`, `.claude` and `.mcp.json` are restricted; restricted paths match case-insensitively; `*` in a scope no longer crosses directories.
 - Security findings can be closed with `workflow-state finding-resolve`, only after a finished fix task and a later finished QA, reviewer or challenger re-check; agents can no longer clear a finding by setting `resolved` in their own result.
 - A fix task sent to another role (for example a QA security finding sent to the developer) gets the scope already approved for that role instead of the failing task's scope; with no such scope, `remediate` refuses.
+- A rejected agent result now counts as a failed attempt and returns the task to `retry`, and a technical retry does the same; before, the task stayed `running` and could not be started again.
+- Finding severities are matched without regard to case and accept `INFO`, which the QA and reviewer prompts use.
+- Agent prompts say `files_affected` lists only changed files, as project-relative paths.
+- The report lists the executor's build and test evidence, the same evidence the gates use, instead of the last four runs from any agent.
 - Documentation: workflow walkthrough in the README and a detailed [docs/WORKFLOW.md](docs/WORKFLOW.md).
 - Windows support: Git Bash and backslash paths, UTF-8 hook input, LF line endings.

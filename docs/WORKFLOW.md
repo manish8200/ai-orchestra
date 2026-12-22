@@ -200,7 +200,8 @@ stateDiagram-v2
     running --> failed: finish, status failed
     running --> blocked: finish, status blocked
     running --> needs_input: finish, status needs_input
-    running --> retry: resume after interruption
+    running --> retry: result rejected, technical retry, or resume
+    running --> failed: result rejected on the last attempt
     retry --> running: start
 ```
 
@@ -229,7 +230,9 @@ Checked by `validate-result` and again by `finish`:
 - each challenger objection has `decision_challenged`, `reason`, `evidence`, `severity`, `impact`, `alternative`, `resolution_conditions`
 - text that looks like a prompt injection ("ignore previous instructions", "bypass the guard", ...) is flagged; the orchestrator must ignore it and tell you
 
-A rejected result counts as a failed attempt.
+Severities are matched without regard to case, and `INFO` is read as `INFORMATIONAL`.
+
+A rejected result counts as a failed attempt: `finish` puts the task back to `retry` (or `failed` once its attempts are used up) and logs the reason, so the orchestrator can start it again with the rejection as `previous_failure`. `finish` only accepts a running task.
 
 ### The agents
 
@@ -304,6 +307,7 @@ flowchart TD
 ```
 
 - **Fingerprint**: the failure text with numbers and addresses normalized, so the same error at a different line still counts as a repeat.
+- **Technical retry**: the task is put back to `retry` so `start` can run it again.
 - **Backoff**: 2 s doubling per attempt, capped at 60 s, with ±25% jitter.
 - **Routing** of semantic failures:
 

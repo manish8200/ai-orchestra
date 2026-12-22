@@ -173,6 +173,7 @@ RESULT_REQUIRED = ["task_id", "agent", "status", "summary", "findings", "decisio
                    "files_affected", "blocking_issues", "next_action", "confidence_limits"]
 RESULT_STATUS = {"success", "failed", "blocked", "needs_input"}
 SEVERITIES = ["INFORMATIONAL", "LOW", "MEDIUM", "HIGH", "CRITICAL"]
+SEVERITY_ALIASES = {"INFO": "INFORMATIONAL"}
 REVIEW_DECISIONS = {"APPROVED", "APPROVED_WITH_NON_BLOCKING_SUGGESTIONS", "CHANGES_REQUIRED", "BLOCKED"}
 INJECTION_PATTERNS = [
     r"(?i)ignore (all |any )?(previous|prior|above) (instructions|rules)",
@@ -221,9 +222,16 @@ def validate_result(result, task=None):
     for k in ("findings", "decisions", "evidence", "files_affected", "blocking_issues"):
         if not isinstance(result[k], list):
             raise OrchestraError(f"{k} must be a list")
+    findings = []
     for f in result["findings"]:
-        if isinstance(f, dict) and "severity" in f and f["severity"] not in SEVERITIES:
-            raise OrchestraError(f"invalid severity: {f['severity']}")
+        if isinstance(f, dict) and "severity" in f:
+            sev = str(f["severity"]).upper()
+            sev = SEVERITY_ALIASES.get(sev, sev)
+            if sev not in SEVERITIES:
+                raise OrchestraError(f"invalid severity: {f['severity']}")
+            f = dict(f, severity=sev)
+        findings.append(f)
+    result = dict(result, findings=findings)
     if result["status"] == "success" and result["blocking_issues"]:
         raise OrchestraError("status success contradicts blocking_issues")
     if task:
@@ -441,7 +449,18 @@ class Workflow:
 
     def finish_task(self, tid, result):
         t = self.data["tasks"][tid]
-        valid = validate_result(result, t)
+        if t["status"] != "running":
+            raise OrchestraError(f"task {tid} is {t['status']}, not running")
+        try:
+            valid = validate_result(result, t)
+        except OrchestraError as e:
+            # a rejected result is a failed attempt: the task may be started again while attempts remain
+            t["status"] = "retry" if t["attempts"] < self.limits["max_attempts_per_task"] else "failed"
+            t.pop("started", None)
+            self.save()
+            self.event("task_end", agent=AGENT_NAMES[t["role"]], task=tid, action="finish", result="rejected",
+                       error=str(e))
+            raise
         t["status"] = "done" if valid["status"] == "success" else valid["status"]
         t["result"] = valid
         dur = time.time() - t.pop("started", time.time())
@@ -693,6 +712,9 @@ def decide_retry(wf, tid, failure_text, destructive=False):
     if t["attempts"] >= wf.limits["max_attempts_per_task"]:
         return {"action": "escalate", "reason": f"max attempts ({t['attempts']}) reached"}
     if category == "technical":
+        if t["status"] != "done":
+            t["status"] = "retry"
+            wf.save()
         return {"action": "retry_technical", "delay_seconds": backoff(t["attempts"], wf.data["config"])}
     if wf.data["counters"]["remediation_rounds"] >= wf.limits["max_remediation_rounds"]:
         return {"action": "escalate", "reason": "remediation limit reached"}
@@ -1011,7 +1033,9 @@ def report(wf, detailed=False):
     done = [t for t in d["tasks"].values() if t["status"] == "done"]
     changed = sorted({(f["path"] if isinstance(f, dict) else f) for t in d["tasks"].values()
                       for f in (t.get("result") or {}).get("files_affected", [])})
-    builds = [e for e in d["evidence"] if e.get("kind") in ("build", "test")]
+    # same evidence the build and test gates count: executor results only
+    builds = [e for e in d["evidence"] if e.get("kind") in ("build", "test")
+              and d["tasks"].get(e.get("task"), {}).get("role") == "executor"]
     what = (f"Status: {verdict}. {len(done)}/{len(d['tasks'])} tasks completed; "
             f"{len(changed)} file(s) changed" + (f": {', '.join(changed[:8])}" if changed else "") + ".")
     if failed:
