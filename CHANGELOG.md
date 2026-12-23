@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1 (2026-12-23)
+
+- Plugin icon at `.claude-plugin/icon.png` for the plugin directory listing.
+
 ## 0.1.0 (2026-12-23)
 
 First public release, packaged as a Claude Code plugin with its own marketplace.

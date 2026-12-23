@@ -1,6 +1,6 @@
 {
   "name": "ai-orchestra",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Multi-agent engineering workflow for Claude Code: plans, designs, challenges, implements, builds, tests and independently reviews a change with seven guarded subagents and deterministic quality gates.",
   "author": {
     "name": "HaritTech"
