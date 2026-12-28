@@ -3,6 +3,8 @@
 Stdlib only. Agent output is treated as untrusted and validated before it is stored.
 """
 import hashlib
+import copy
+from contextlib import contextmanager
 import json
 import os
 import random
@@ -44,10 +46,12 @@ AGENT_NAMES = {r: f"orchestra-{r}" for r in ROLES}
 # roles independent enough to confirm that a fix removed a finding
 VERIFIERS = ("qa", "senior-reviewer", "challenger")
 PLUGIN = "ai-orchestra"
+REASONING_ROLES = {"planner", "architect", "challenger", "senior-reviewer"}
+HALTED_TASK_STATES = {"awaiting_retry_approval", "unknown", "blocked", "needs_input"}
 
 DEFAULT_CONFIG = {
     "limits": {
-        "max_attempts_per_task": 3, "max_debate_rounds": 2, "max_remediation_rounds": 3,
+        "max_regular_retries": 3, "max_reasoning_retries": 5, "max_debate_rounds": 2, "max_remediation_rounds": 3,
         "max_concurrent_agents": 3, "workflow_timeout_seconds": 7200,
     },
     "retry": {"base_delay_seconds": 2.0, "max_delay_seconds": 60.0, "jitter": 0.25},
@@ -118,7 +122,7 @@ def _read_config(p):
 def load_config(project=None, user_config=None):
     """Defaults < user config < project config. JSON files only (no YAML dependency)."""
     p = Path(user_config or Path.home() / ".claude/orchestra/config.json")
-    cfg = deep_merge(DEFAULT_CONFIG, _read_config(p)) if p.is_file() else DEFAULT_CONFIG
+    cfg = deep_merge(copy.deepcopy(DEFAULT_CONFIG), _read_config(p)) if p.is_file() else copy.deepcopy(DEFAULT_CONFIG)
     p = Path(project) / ".claude/orchestra/config.json" if project else None
     if p and p.is_file():
         proj = _read_config(p)
@@ -130,6 +134,37 @@ def load_config(project=None, user_config=None):
             cfg = dict(cfg, **{k: cfg[k] + [x for x in extra if x not in cfg[k]]})
     return cfg
 
+
+@contextmanager
+def project_lock(project):
+    """Serialize cooperating CLI operations across processes, even after a crash."""
+    base = Path(project).resolve() / ".orchestra"
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = base / "cli.lock"
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    with os.fdopen(fd, "r+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+            if not lock.read(1):
+                lock.write(b"0")
+                lock.flush()
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
+def canonical_digest(obj):
+    return sha256(json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
 
 def sha256(data):
     return hashlib.sha256(data if isinstance(data, bytes) else data.encode()).hexdigest()
@@ -147,6 +182,15 @@ def redact(text):
         text = re.sub(pat, rep, text)
     return text
 
+
+def _redact_tree(value):
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, list):
+        return [_redact_tree(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _redact_tree(v) for k, v in value.items()}
+    return value
 
 def glob_match(path, pattern, ignore_case=False):
     """`*` and `?` stay inside one path segment, `**` spans segments."""
@@ -283,15 +327,15 @@ class Workflow:
     def create(cls, project, requirement, profile="STANDARD", risk="medium", config=None):
         wid = f"wf-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
         wf = cls(project, wid)
-        wf.dir.mkdir(parents=True)
-        wf.checkpoints.mkdir(parents=True, exist_ok=True)
+        wf.dir.mkdir(mode=0o700, parents=True)
+        wf.checkpoints.mkdir(mode=0o700, parents=True, exist_ok=True)
         wf.data = {
             "workflow_id": wid, "requirement": redact(requirement), "state": "INITIALIZED",
             "profile": profile, "risk": risk, "created": now(), "updated": now(), "started_at": time.time(),
             "tasks": {}, "decisions": [], "objections": [], "approvals": [], "gates": {},
             "counters": {"debate_rounds": 0, "remediation_rounds": 0},
             "failures": {}, "evidence": [], "snapshots": {}, "telemetry": {"tokens": None, "cost_usd": None},
-            "config": config or DEFAULT_CONFIG, "history": [],
+            "config": copy.deepcopy(config or DEFAULT_CONFIG), "history": [],
             "baseline_changes": changed_files(project),
         }
         wf.save()
@@ -316,9 +360,19 @@ class Workflow:
 
     def save(self):
         self.data["updated"] = now()
-        tmp = self.state_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data, indent=2))
-        os.replace(tmp, self.state_file)
+        self.data["revision"] = self.data.get("revision", 0) + 1
+        # Store credentials nowhere by design; owner-only state on POSIX.
+        tmp = self.state_file.with_suffix(f".{uuid.uuid4().hex}.tmp")
+        fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(self.data, f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.state_file)
+        finally:
+            if tmp.exists():
+                tmp.unlink()
 
     def event(self, kind, agent=None, task=None, prev=None, action="", duration=None, result="", error=None):
         rec = {"ts": now(), "workflow_id": self.id, "task_id": task, "agent": agent, "event": kind,
@@ -338,6 +392,8 @@ class Workflow:
         cur = self.state
         if to not in TRANSITIONS.get(cur, set()):
             raise OrchestraError(f"invalid transition {cur} -> {to}")
+        if to == "COMPLETED" and evaluate_gates(self)[0] != "SUCCESS":
+            raise OrchestraError("required quality gates have not passed")
         if to == "IMPLEMENTING" and cur != "REMEDIATING":
             self._require_approval_before_implementation()
         if to == "REMEDIATING":
@@ -364,9 +420,66 @@ class Workflow:
         if open_crit:
             raise OrchestraError(f"{len(open_crit)} unresolved CRITICAL objection(s) block implementation")
 
+    def attempt_limit(self, task):
+        """Initial attempt plus at most 3 regular / 5 reasoning retries.
+        Retain a lower legacy/user-configured cap, never allow project config to raise maxima."""
+        maximum = 5 if task["role"] in REASONING_ROLES else 3
+        key = "max_reasoning_retries" if maximum == 5 else "max_regular_retries"
+        count = self.limits.get(key, maximum)
+        legacy = self.limits.get("max_attempts_per_task", maximum + 1)
+        if type(count) is not int or count < 0 or type(legacy) is not int or legacy < 1:
+            raise OrchestraError("invalid retry limits")
+        return min(maximum, count, legacy - 1) + 1
+
+    def _approval_binding(self, task, kind):
+        return canonical_digest({
+            "kind": kind, "workflow": self.id, "task": task["task_id"],
+            "attempt": task["attempts"], "operation": task.get("operation_id"),
+            "profile": self.data["profile"], "policy": self.data["config"],
+            "live_policy": load_config(self.project),
+            "contract": {k: task.get(k) for k in TASK_REQUIRED},
+            "workflow_state": self.state, "checkpoint": self.data["snapshots"],
+            "project_snapshot": project_snapshot(self.project),
+        })
+
+    def approval_scope(self, task):
+        if task["status"] == "awaiting_retry_approval":
+            kind = "retry"
+        elif task["status"] == "unknown":
+            kind = "reconcile-no-effect"
+        else:
+            return None
+        return f"{kind}:{task['task_id']}:{self.data.get('revision', 0)}:{self._approval_binding(task, kind)}"
+
+    def _grant_task_approval(self, scope, granted_by, note):
+        if granted_by != "user" or self.state in TERMINAL:
+            raise OrchestraError("task approval requires the user and an active workflow")
+        matches = [t for t in self.data["tasks"].values() if self.approval_scope(t) == scope]
+        if len(matches) != 1:
+            raise OrchestraError("approval does not match current run, task, policy, checkpoint and revision")
+        task = matches[0]
+        kind = scope.split(":", 1)[0]
+        if kind == "reconcile-no-effect":
+            if not note.strip():
+                raise OrchestraError("reconciliation requires evidence that the operation did not complete")
+            task["reconciliation"] = {"operation_id": task.get("operation_id"), "evidence": redact(note), "at": now()}
+            task["status"] = "retry" if task["attempts"] < self.attempt_limit(task) else "awaiting_retry_approval"
+        else:
+            task["retry_grant"] = {"scope": scope, "binding": self._approval_binding(task, kind),
+                                   "revision": self.data.get("revision", 0) + 1}
+        self.data["approvals"].append({"scope": scope, "by": granted_by, "at": now(), "note": redact(note)})
+        self.save()
+        self.event("approval", action=f"approved {kind}", task=task["task_id"], result="ok")
+
+    def _stop_for_retry(self, task):
+        task["status"] = "awaiting_retry_approval"
+        task.pop("retry_grant", None)
+
     # approvals
     def record_approval(self, scope, granted_by="user", note=""):
-        self.data["approvals"].append({"scope": scope, "by": granted_by, "at": now(), "note": note})
+        if scope.startswith(("retry:", "reconcile-no-effect:")):
+            return self._grant_task_approval(scope, granted_by, note)
+        self.data["approvals"].append({"scope": scope, "by": granted_by, "at": now(), "note": redact(note)})
         self.save()
         self.event("approval", action=f"approved {scope}", result="ok")
 
@@ -417,6 +530,9 @@ class Workflow:
         """Pending tasks whose dependencies are done, capped by concurrency and with
         file-scope overlaps between writers serialized."""
         tasks = self.data["tasks"]
+        if self.state in TERMINAL or self.state == "PAUSED" or any(
+                t["status"] in HALTED_TASK_STATES for t in tasks.values()):
+            return []
         running = [t for t in tasks.values() if t["status"] == "running"]
         slots = self.limits["max_concurrent_agents"] - len(running)
         picked = []
@@ -424,7 +540,7 @@ class Workflow:
         for t in tasks.values():
             if slots <= 0:
                 break
-            if t["status"] != "pending" or any(tasks[d]["status"] != "done" for d in t.get("depends_on", [])):
+            if t["status"] not in ("pending", "retry") or any(tasks[d]["status"] != "done" for d in t.get("depends_on", [])):
                 continue
             if t["role"] in ("developer", "qa") and any(_scopes_overlap(t, o) for o in busy):
                 continue
@@ -436,11 +552,37 @@ class Workflow:
 
     def start_task(self, tid):
         t = self.data["tasks"][tid]
-        if t["status"] not in ("pending", "retry"):
+        if self.state in TERMINAL or self.state == "PAUSED":
+            raise OrchestraError(f"workflow is {self.state}, cannot start")
+        tasks = self.data["tasks"]
+        other_halted = [x for k, x in tasks.items() if k != tid and x["status"] in HALTED_TASK_STATES]
+        running = [x for x in tasks.values() if x["status"] == "running"]
+        recovery = t["status"] == "awaiting_retry_approval"
+        if other_halted and (not recovery or any(x["status"] != "awaiting_retry_approval" for x in other_halted)):
+            raise OrchestraError("another task is halted; resolve it before starting new work")
+        if any(x.get("approved_recovery") for x in running) or (recovery and running):
+            raise OrchestraError("approved recoveries run alone; finish active tasks before recovery")
+        if t["status"] not in ("pending", "retry", "awaiting_retry_approval"):
             raise OrchestraError(f"task {tid} is {t['status']}, cannot start")
-        if t["attempts"] >= self.limits["max_attempts_per_task"]:
-            raise OrchestraError(f"task {tid} exhausted {t['attempts']} attempts")
+        if any(tasks[d]["status"] != "done" for d in t.get("depends_on", [])):
+            raise OrchestraError("task dependencies are not done")
+        if len(running) >= self.limits["max_concurrent_agents"]:
+            raise OrchestraError("task concurrency limit reached")
+        if t["role"] in ("developer", "qa") and any(
+                x["role"] in ("developer", "qa") and _scopes_overlap(t, x) for x in running):
+            raise OrchestraError("task write scope overlaps active task")
+        if recovery or t["attempts"] >= self.attempt_limit(t):
+            grant = t.get("retry_grant") or {}
+            if (not recovery or grant.get("revision") != self.data.get("revision", 0) or
+                    grant.get("binding") != self._approval_binding(t, "retry")):
+                if not recovery:
+                    self._stop_for_retry(t)
+                    self.save()
+                raise OrchestraError(f"task {tid} exhausted {t['attempts']} attempts; user approval required")
+            t.pop("retry_grant", None)
+        t["approved_recovery"] = recovery
         t["attempts"] += 1
+        t["operation_id"] = uuid.uuid4().hex
         t["status"] = "running"
         t["started"] = time.time()
         t["start_seq"] = self._tick()
@@ -454,18 +596,28 @@ class Workflow:
         try:
             valid = validate_result(result, t)
         except OrchestraError as e:
-            # a rejected result is a failed attempt: the task may be started again while attempts remain
-            t["status"] = "retry" if t["attempts"] < self.limits["max_attempts_per_task"] else "failed"
+            # A rejected result counts as an attempt; a fresh user approval is required at the cap.
+            t["status"] = "retry"
+            if t["attempts"] >= self.attempt_limit(t):
+                self._stop_for_retry(t)
             t.pop("started", None)
             self.save()
             self.event("task_end", agent=AGENT_NAMES[t["role"]], task=tid, action="finish", result="rejected",
                        error=str(e))
             raise
         t["status"] = "done" if valid["status"] == "success" else valid["status"]
+        failure = str(valid.get("summary", "")) + " " + json.dumps(valid.get("blocking_issues", []))
+        if valid.get("_injection_flags") or (valid["status"] != "success" and classify_failure(failure)[0] == "unsafe"):
+            t["status"] = "blocked"
+        elif valid["status"] == "failed" and t["attempts"] >= self.attempt_limit(t):
+            self._stop_for_retry(t)
+        # Keep the validation structure, redact string fields before persistence.
+        valid = _redact_tree(valid)
         t["result"] = valid
         dur = time.time() - t.pop("started", time.time())
         t["finish_seq"] = self._tick()
-        self.data["evidence"].extend({"task": tid, **e} if isinstance(e, dict) else {"task": tid, "ref": e}
+        self.data["evidence"].extend({**(e if isinstance(e, dict) else {"ref": e}),
+                                      "task": tid, "operation_id": t["operation_id"]}
                                      for e in valid["evidence"])
         self.save()
         self.event("task_end", agent=valid["agent"], task=tid, action="finish", duration=round(dur, 2),
@@ -560,12 +712,12 @@ class Workflow:
         return path
 
     def resume(self):
-        """Make an interrupted workflow safe to continue: running tasks go back to retry
-        (attempt already counted, so no free retries) and the repo drift is reported."""
+        """Never replay an interrupted operation automatically; its outcome is unknown."""
         interrupted = []
         for tid, t in self.data["tasks"].items():
             if t["status"] == "running":
-                t["status"] = "retry" if t["attempts"] < self.limits["max_attempts_per_task"] else "failed"
+                t["status"] = "unknown"
+                t.pop("retry_grant", None)
                 interrupted.append(tid)
         last = sorted(self.checkpoints.glob("*.json"))
         drift = None
@@ -577,7 +729,9 @@ class Workflow:
             self.transition(prev, "resume")
         self.save()
         self.event("resume", action="resume", result="ok")
-        return {"interrupted": interrupted, "repo_changed_since_checkpoint": drift, "state": self.state}
+        return {"interrupted": interrupted, "repo_changed_since_checkpoint": drift, "state": self.state,
+                "approval_required": {t["task_id"]: self.approval_scope(t) for t in self.data["tasks"].values()
+                                      if t["status"] in HALTED_TASK_STATES and self.approval_scope(t)}}
 
     def timed_out(self):
         return time.time() - self.data["started_at"] > self.limits["workflow_timeout_seconds"]
@@ -634,19 +788,42 @@ def changed_files(project):
 
 
 def project_snapshot(project, skip=(".git", ".orchestra", "node_modules", "__pycache__", ".venv")):
-    """Content hash of the working tree (stable, independent of git state)."""
+    """Hash file identities/content with explicit boundaries; do not follow symlinks."""
     h = hashlib.sha256()
     root = Path(project)
-    for dirpath, dirs, files in os.walk(root):
+
+    def add(name, kind, digest):
+        h.update(json.dumps([name, kind, digest], ensure_ascii=False, separators=(",", ":")).encode())
+        h.update(b"\n")
+
+    def walk_error(err):
+        raise OrchestraError("cannot read project snapshot") from err
+
+    for dirpath, dirs, files in os.walk(root, onerror=walk_error):
         dirs[:] = sorted(d for d in dirs if d not in skip)
+        for d in list(dirs):
+            p = Path(dirpath) / d
+            if p.is_symlink():
+                add(str(p.relative_to(root)), "symlink", sha256(os.readlink(p)))
+                dirs.remove(d)
         for f in sorted(files):
             p = Path(dirpath) / f
             try:
-                h.update(str(p.relative_to(root)).encode())
-                h.update(p.read_bytes())
-            except OSError:
-                continue
+                name = str(p.relative_to(root))
+                if p.is_symlink():
+                    add(name, "symlink", sha256(os.readlink(p)))
+                elif p.is_file():
+                    with p.open("rb") as src:
+                        digest = hashlib.sha256()
+                        for block in iter(lambda: src.read(65536), b""):
+                            digest.update(block)
+                    add(name, "file", digest.hexdigest())
+                else:
+                    raise OrchestraError("unsupported file type in project snapshot")
+            except OSError as exc:
+                raise OrchestraError("cannot read project snapshot") from exc
     return h.hexdigest()
+
 
 
 # --------------------------------------------------------------------------- retry
@@ -698,19 +875,28 @@ def decide_retry(wf, tid, failure_text, destructive=False):
     retry_technical | remediate | escalate | stop."""
     t = wf.data["tasks"][tid]
     category, route = classify_failure(failure_text)
+    if t["status"] == "awaiting_retry_approval" and (destructive or category == "unsafe"):
+        t["status"] = "blocked"
+        t.pop("retry_grant", None)
+        wf.save()
+    if t["status"] in HALTED_TASK_STATES or wf.state in TERMINAL or t["status"] in ("done", "pending"):
+        return {"action": "stop", "reason": f"task is {t['status']}; no automatic retry",
+                "approval_required": wf.approval_scope(t)}
     fp = fingerprint(failure_text)
     seen = wf.data["failures"].setdefault(tid, [])
     repeated = fp in [f["fingerprint"] for f in seen]
     seen.append({"fingerprint": fp, "category": category, "at": now(), "excerpt": redact(failure_text)[:400]})
     wf.save()
-    if destructive:
-        return {"action": "stop", "reason": "destructive operations are never retried automatically"}
-    if category == "unsafe":
-        return {"action": "escalate", "reason": "permission or policy violation"}
-    if repeated:
-        return {"action": "escalate", "reason": "identical failure repeated", "fingerprint": fp}
-    if t["attempts"] >= wf.limits["max_attempts_per_task"]:
-        return {"action": "escalate", "reason": f"max attempts ({t['attempts']}) reached"}
+    if destructive or category == "unsafe":
+        t["status"] = "blocked"
+        wf.save()
+        return {"action": "stop" if destructive else "escalate",
+                "reason": "destructive operations are never retried automatically" if destructive else "permission or policy violation"}
+    if repeated or t["attempts"] >= wf.attempt_limit(t):
+        wf._stop_for_retry(t)
+        wf.save()
+        return {"action": "escalate", "reason": "identical failure repeated" if repeated else
+                f"max attempts ({t['attempts']}) reached", "approval_required": wf.approval_scope(t)}
     if category == "technical":
         if t["status"] != "done":
             t["status"] = "retry"
@@ -724,6 +910,8 @@ def decide_retry(wf, tid, failure_text, destructive=False):
 def remediation_task(wf, tid, failure_text, route):
     """Targeted remediation task: original objective, failure, logs, previous attempts, expected fix."""
     orig = wf.data["tasks"][tid]
+    if orig["status"] in HALTED_TASK_STATES:
+        raise OrchestraError("halted task cannot be remediated until the user resolves the stop")
     prior = [f["excerpt"] for f in wf.data["failures"].get(tid, [])][:-1]
     n = sum(1 for k in wf.data["tasks"] if k.startswith(f"{tid}-fix")) + 1
     paths = orig["allowed_paths"]
@@ -747,6 +935,17 @@ def remediation_task(wf, tid, failure_text, route):
 # --------------------------------------------------------------------------- gates
 
 
+def current_executor_evidence(data, kind):
+    """Only evidence attributed by finish to the same successful executor attempt."""
+    result = []
+    for e in data["evidence"]:
+        task = data["tasks"].get(e.get("task"), {})
+        if (e.get("kind") == kind and task.get("role") == "executor" and task.get("status") == "done"
+                and task.get("operation_id") and task["operation_id"] == e.get("operation_id")):
+            result.append(e)
+    return result
+
+
 def evaluate_gates(wf):
     """Final quality gate. Returns (verdict, gates). SUCCESS only with evidence for every gate."""
     d = wf.data
@@ -758,14 +957,13 @@ def evaluate_gates(wf):
                                 "no acceptance criteria recorded" if not required_acc else
                                 f"unmet: {[a for a in required_acc if a not in met]}")
     for name, key in (("build", "build"), ("tests", "test")):
-        ev = [e for e in d["evidence"] if e.get("kind") == key
-              and d["tasks"].get(e.get("task"), {}).get("role") == "executor"]
+        ev = current_executor_evidence(d, key)
         profile_needs = key == "build" and d["profile"] != "REVIEW_ONLY" or key == "test" and d["profile"] in ("STANDARD", "DEEP")
         if not profile_needs:
             gates[name] = _gate(True, "not required by profile", skipped=True)
         else:
             last = ev[-1] if ev else None
-            gates[name] = _gate(bool(last) and last.get("exit_code") == 0,
+            gates[name] = _gate(bool(last) and type(last.get("exit_code")) is int and last["exit_code"] == 0,
                                 "no execution evidence" if not last else f"last exit code {last.get('exit_code')}")
     # a `resolved` flag inside an agent's own result is ignored: only resolve_finding clears a finding
     resolved = d.get("finding_resolutions", {})
@@ -776,7 +974,7 @@ def evaluate_gates(wf):
     reviewer = [t for t in tasks if t["role"] == "senior-reviewer" and t.get("result")]
     need_review = d["profile"] in ("STANDARD", "DEEP", "REVIEW_ONLY")
     if need_review:
-        dec = reviewer[-1]["result"].get("decision") if reviewer else None
+        dec = reviewer[-1]["result"].get("decision") if reviewer and reviewer[-1]["status"] == "done" else None
         gates["review"] = _gate(dec in ("APPROVED", "APPROVED_WITH_NON_BLOCKING_SUGGESTIONS"),
                                 f"reviewer decision: {dec}")
     else:
@@ -813,10 +1011,14 @@ def evaluate_gates(wf):
         gates["snapshot"] = _gate(bool(validated) and validated == current,
                                   "no validated snapshot recorded" if not validated else
                                   "code changed after validation; re-run validation")
+    halted = [t["task_id"] for t in tasks if t["status"] in HALTED_TASK_STATES or
+              t["status"] in ("pending", "running", "retry") or
+              (t["status"] == "failed" and not wf._fixes(t["task_id"], d.get("seq", 0) + 1))]
+    gates["workflow_safety"] = _gate(not halted, f"unresolved task state: {halted}")
     failed = [k for k, g in gates.items() if not g["passed"]]
     if not failed:
         verdict = "SUCCESS"
-    elif any(k in failed for k in ("security", "approvals", "scope", "objections")):
+    elif any(k in failed for k in ("security", "approvals", "scope", "objections", "workflow_safety")):
         verdict = "BLOCKED"
     elif not any(t["status"] == "done" for t in tasks) and d["tasks"]:
         verdict = "FAILED"
@@ -957,6 +1159,22 @@ def guard_decision(event, project, config=None):
     root = Path(project).resolve()
     if role is None:
         return None
+    if (root / ".orchestra/state").is_dir():
+        try:
+            active = Workflow.latest(root)
+        except OrchestraError:
+            active = None
+        if active:
+            tasks = active.data["tasks"].values()
+            halted = [t for t in tasks if t["status"] in HALTED_TASK_STATES]
+            running = [t for t in tasks if t["status"] == "running"]
+            recovery = (len(running) == 1 and running[0].get("approved_recovery") and
+                        running[0]["role"] == role and
+                        all(t["status"] == "awaiting_retry_approval" for t in halted))
+            if (active.state in TERMINAL or active.state == "PAUSED" or (halted and not recovery) or
+                    (any(t.get("approved_recovery") for t in running) and not recovery)):
+                return "workflow halted; resolve the stop with the orchestrator before taking actions"
+
 
     def rel(p):
         if os.name == "nt" and p[:1] in ("/", "\\"):
@@ -1016,7 +1234,7 @@ def guard_decision(event, project, config=None):
             return "senior-reviewer may only run read-only git commands"
         if re.search(r"(^|[\s;&|])(cat|less|head|tail|cp|mv)\s+\S*(\.env|id_rsa|\.pem|\.ssh|\.aws)", cmd):
             return "command touches a restricted resource"
-    if tool in ("WebFetch", "WebSearch"):
+    if tool in ("WebFetch", "WebSearch") or tool.startswith("mcp__"):
         return "network tools are not available to Orchestra agents"
     return None
 
@@ -1034,8 +1252,7 @@ def report(wf, detailed=False):
     changed = sorted({(f["path"] if isinstance(f, dict) else f) for t in d["tasks"].values()
                       for f in (t.get("result") or {}).get("files_affected", [])})
     # same evidence the build and test gates count: executor results only
-    builds = [e for e in d["evidence"] if e.get("kind") in ("build", "test")
-              and d["tasks"].get(e.get("task"), {}).get("role") == "executor"]
+    builds = current_executor_evidence(d, "build") + current_executor_evidence(d, "test")
     what = (f"Status: {verdict}. {len(done)}/{len(d['tasks'])} tasks completed; "
             f"{len(changed)} file(s) changed" + (f": {', '.join(changed[:8])}" if changed else "") + ".")
     if failed:

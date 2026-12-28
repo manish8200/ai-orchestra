@@ -34,10 +34,11 @@ class TestScenarios(Base):
         self.to_impl()
         self.wf.add_tasks([task("dev")])
         actions = []
-        for i in range(3):
+        for i in range(2):
             self.wf.start_task("dev")
             actions.append(lib.decide_retry(self.wf, "dev", f"test_x failed: expected {i * 7 + 1000000} got None")["action"])
-            self.wf.data["tasks"]["dev"]["status"] = "retry"
+            if i == 0:
+                self.wf.data["tasks"]["dev"]["status"] = "retry"
         self.assertEqual(actions[-1], "escalate")
         self.assertEqual(actions[0], "remediate")
         with self.assertRaises(lib.OrchestraError):
@@ -181,12 +182,12 @@ class TestScenarios(Base):
     def test_rejected_result_is_a_failed_attempt_that_can_be_retried(self):
         self.to_impl()
         self.wf.add_tasks([task("dev")])
-        for attempt in (1, 2, 3):
+        for attempt in (1, 2, 3, 4):
             self.wf.start_task("dev")
             with self.assertRaises(lib.OrchestraError):
                 self.wf.finish_task("dev", result("dev", files=["docs/out.md"]))
             self.assertEqual(self.wf.data["tasks"]["dev"]["attempts"], attempt)
-        self.assertEqual(self.wf.data["tasks"]["dev"]["status"], "failed")
+        self.assertEqual(self.wf.data["tasks"]["dev"]["status"], "awaiting_retry_approval")
         with self.assertRaises(lib.OrchestraError):
             self.wf.start_task("dev")
 

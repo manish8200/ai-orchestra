@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0
+
+- Durable regular/reasoning retry ceilings; exact one-attempt retry approvals, serialized CLI mutations and operation IDs.
+- Unknown interrupted outcomes halt until explicit human reconciliation.
+- CLI finish requires the operation ID returned by start to reject stale results.
+- Fail-closed PreToolUse hook setting (requires Claude Code 2.1.295+); halted tasks and invalid executor/reviewer evidence cannot yield a successful gate. Evidence is attributed to the actual task and current operation, not an agent-supplied ID.
+- Local tests cover deterministic helpers and hook launchers; live Claude behavior and OS-level isolation remain unverified.
+
 ## 0.1.2 (2026-12-28)
 
 - Plugin description rewritten to match the directory summary.
