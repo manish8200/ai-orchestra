@@ -32,6 +32,17 @@ Remove it with `/plugin uninstall ai-orchestra@ai-orchestra`. Nothing outside th
 ```
 The first word may pick a profile (`quick`, `standard`, `deep`), a read-only mode (`plan-only`, `review-only`) or a control command (`status`, `resume`, `cancel`, `report`); anything else is the requirement.
 
+Control commands act on the latest workflow in the project and take nothing after them:
+
+| Command | What it does |
+|---|---|
+| `status` | shows the current stage, tasks and pending approvals, then stops |
+| `resume` | continues an interrupted or paused workflow from its last checkpoint |
+| `cancel` | stops the workflow and marks it cancelled; code changes already made stay in place |
+| `report` | prints the detailed report of what was done, why, how and which gates passed |
+
+To pause a running workflow, ask for it in the chat ("pause the workflow"). Use `resume` to continue later.
+
 The workflow stops for your approval before any code is written. Claude Code asks you to confirm the `approve` command, so keep it in a permission mode that asks (not bypass).
 
 Runtime state lives in `<project>/.orchestra/`. Add it to `.gitignore`.
