@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2 (2026-12-28)
+
+- Plugin description rewritten to match the directory summary.
+
 ## 0.1.1 (2026-12-23)
 
 - Plugin icon at `.claude-plugin/icon.png` for the plugin directory listing.
