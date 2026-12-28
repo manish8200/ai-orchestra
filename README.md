@@ -8,7 +8,7 @@ A multi-agent engineering workflow for Claude Code. `/ai-orchestra:orchestra <re
 - [Files it writes](#files-it-writes) · [Configure](#configure) · [Security](#security) · [Develop](#develop)
 
 ## Requirements
-- Claude Code 2.1.275 or later
+- Claude Code 2.1.328 or later (required for manifest network metadata; fail-closed PreToolUse requires 2.1.295+)
 - Python 3.10+ on `PATH` as `python3` or `python`, or set `ORCHESTRA_PYTHON` to its full path
 - `bash` (on Windows, Git for Windows, which Claude Code already uses)
 - git, recommended: the scope gate uses it to catch edits outside the approved paths
@@ -18,7 +18,7 @@ In Claude Code:
 ```
 /plugin install ai-orchestra --marketplace manish8200/ai-orchestra
 ```
-Or in two steps: `/plugin marketplace add manish8200/ai-orchestra`, then `/plugin install ai-orchestra@ai-orchestra`. Restart Claude Code if it asks.
+Or in two steps: `/plugin marketplace add manish8200/ai-orchestra`, then `/plugin install ai-orchestra@ai-orchestra`. Restart Claude Code if it asks. To update an existing installation after a new release, use `/plugin marketplace update ai-orchestra` and `/plugin update ai-orchestra@ai-orchestra`, then restart/reload when prompted.
 
 Remove it with `/plugin uninstall ai-orchestra@ai-orchestra`. Nothing outside the plugin folder is changed except `.orchestra/` in projects where you ran a workflow.
 
@@ -33,6 +33,8 @@ Remove it with `/plugin uninstall ai-orchestra@ai-orchestra`. Nothing outside th
 The first word may pick a profile (`quick`, `standard`, `deep`), a read-only mode (`plan-only`, `review-only`) or a control command (`status`, `resume`, `cancel`, `report`); anything else is the requirement.
 
 The workflow stops for your approval before any code is written. Claude Code asks you to confirm the `approve` command, so keep it in a permission mode that asks (not bypass).
+
+From v0.2.0, an interrupted task is marked unknown; never replay it automatically. `status` shows the current operation IDs and approval scopes. A human may authorize one extra retry using the exact scope, and may separately attest that an unknown operation did not complete with reconciliation evidence. Neither approval grants publish or deployment permissions. Run in a credential-free sandbox for sensitive projects. See [retry policy](skills/orchestra/references/retry-policy.md).
 
 Runtime state lives in `<project>/.orchestra/`. Add it to `.gitignore`.
 
@@ -127,7 +129,7 @@ Every agent gets a JSON task contract and must answer with one JSON result. The 
 | design or business-logic problem | back to the architect |
 | runtime crash | executor diagnoses |
 | invalid test | QA |
-| guard or policy denial, the same failure twice, 3 attempts, 3 fix rounds | stop and ask you |
+| guard or policy denial, the same failure twice, 3 regular / 5 reasoning retries after the initial attempt, 3 fix rounds | stop and ask you |
 | destructive operation | never retried |
 
 ## Quality gates
@@ -149,7 +151,7 @@ Optional. Copy [templates/config.json](templates/config.json) to either:
 - `~/.claude/orchestra/config.json`: your defaults, every key may be changed
 - `<project>/.claude/orchestra/config.json`: per project. Because it ships with the repository, only `limits`, `retry` and `commands` are read from it, and `restricted_paths` / `denied_commands` can only be added to.
 
-Limits default to 3 attempts per task, 2 debate rounds, 3 remediation rounds and 3 concurrent agents.
+Limits default to an initial attempt plus 3 regular retries (developer/executor/QA) or 5 reasoning retries (planner/architect/challenger/senior reviewer), 2 debate rounds, 3 remediation rounds and 3 concurrent agents. Repeated failures stop earlier. Lower legacy limits are retained; config cannot raise the hard retry maxima.
 
 ## Security
 The guard blocks, for Orchestra agents only: writes outside the task scope, secrets and agent configuration (`.env*`, keys, `.ssh`, `.git`, `.claude`, `.mcp.json`, ...), paths outside the project, network tools, and a denylist of risky commands. It never grants permission; your normal Claude Code permissions still apply. It is a guard, not a sandbox: read [LIMITATIONS](LIMITATIONS.md) before relying on it, and [SECURITY](SECURITY.md) to report a problem.

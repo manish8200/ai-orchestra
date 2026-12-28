@@ -40,7 +40,7 @@ def build_parser():
     add("add-tasks", s("file"))
     add("ready")
     add("start", s("task_id"))
-    add("finish", s("task_id"), s("file"))
+    add("finish", s("task_id"), s("file"), s("--operation-id", required=True))
     add("approve", s("scope"), s("--note", default=""))
     add("objection-add", s("file"))
     add("objection-resolve", s("id"), s("--resolution", required=True), s("--evidence", required=True))
@@ -105,7 +105,11 @@ def run(a):
                 counts[t["status"]] = counts.get(t["status"], 0) + 1
             return out({"workflow_id": wf.id, "state": d["state"], "profile": d["profile"], "tasks": counts,
                         "counters": d["counters"], "timed_out": wf.timed_out(),
-                        "open_objections": sum(not o.get("resolved") for o in d["objections"])})
+                        "open_objections": sum(not o.get("resolved") for o in d["objections"]),
+                        "approval_required": {t["task_id"]: wf.approval_scope(t) for t in d["tasks"].values()
+                                              if t["status"] in lib.HALTED_TASK_STATES and wf.approval_scope(t)},
+                        "operations": {t["task_id"]: t.get("operation_id") for t in d["tasks"].values()
+                                       if t["status"] in ("running", "unknown")}})
         return out({k: v for k, v in d.items() if k != "config"})
     if c == "transition":
         wf.transition(a.to, a.reason)
@@ -117,10 +121,13 @@ def run(a):
         return out({"ready": wf.ready_tasks()})
     if c == "start":
         wf.start_task(a.task_id)
-        return out({"task": wf.data["tasks"][a.task_id]["attempts"]})
+        return out({"task": wf.data["tasks"][a.task_id]["attempts"],
+                    "operation_id": wf.data["tasks"][a.task_id]["operation_id"]})
     if c == "finish":
+        if wf.data["tasks"][a.task_id].get("operation_id") != a.operation_id:
+            raise lib.OrchestraError("operation ID mismatch; stale result not accepted")
         res = wf.finish_task(a.task_id, read_json(a.file))
-        return out({"status": res["status"], "injection_flags": res.get("_injection_flags", [])})
+        return out({"status": wf.data["tasks"][a.task_id]["status"], "injection_flags": res.get("_injection_flags", [])})
     if c == "approve":
         wf.record_approval(a.scope, "user", a.note)
         return out({"ok": True})
@@ -168,7 +175,7 @@ def run(a):
         return out({"ok": True})
     if c == "evidence":
         kind = a.kind
-        wf.data["evidence"].append({"kind": kind, "command": a.command, "exit_code": a.exit_code, "log": a.log,
+        wf.data["evidence"].append({"kind": kind, "command": lib.redact(a.command), "exit_code": a.exit_code, "log": lib.redact(a.log),
                                     "at": lib.now()})
         wf.save()
         return out({"ok": True})
@@ -219,7 +226,8 @@ def main(argv=None, prefix=None):
         print(json.dumps({"error": "approvals are recorded only with the approve helper"}), file=sys.stderr)
         return 1
     try:
-        run(a)
+        with lib.project_lock(a.project):
+            run(a)
     except (lib.OrchestraError, json.JSONDecodeError, OSError) as e:
         print(json.dumps({"error": str(e)}), file=sys.stderr)
         return 1

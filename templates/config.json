@@ -1,6 +1,7 @@
 {
   "limits": {
-    "max_attempts_per_task": 3,
+    "max_regular_retries": 3,
+    "max_reasoning_retries": 5,
     "max_debate_rounds": 2,
     "max_remediation_rounds": 3,
     "max_concurrent_agents": 3,
