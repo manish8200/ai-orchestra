@@ -949,14 +949,39 @@ def agent_role(agent_type):
     return role if role in ROLES else None
 
 
-def guard_decision(event, project, config=None):
-    """Return None to allow or a reason string to deny. Never grants extra permission."""
-    config = config or load_config(project)
+GUARD_ACTIONS = ("write", "shell", "network", "other")
+CLAUDE_ACTIONS = {"Edit": "write", "Write": "write", "NotebookEdit": "write", "Bash": "shell",
+                  "WebFetch": "network", "WebSearch": "network"}
+
+
+def claude_guard_request(event):
+    """Guard request for a Claude Code PreToolUse event, or None when no Orchestra agent made the call."""
     role = agent_role(event.get("agent_type"))
-    tool, args = event.get("tool_name", ""), event.get("tool_input") or {}
-    root = Path(project).resolve()
     if role is None:
         return None
+    args = event.get("tool_input") or {}
+    action = CLAUDE_ACTIONS.get(event.get("tool_name", ""), "other")
+    return {"role": role, "action": action, "path": args.get("file_path") or args.get("path"),
+            "command": args.get("command", "") if action == "shell" else None}
+
+
+def guard_decision(event, project, config=None):
+    """Claude Code entry point for guard_check."""
+    request = claude_guard_request(event)
+    return None if request is None else guard_check(request, project, config)
+
+
+def guard_check(request, project, config=None):
+    """Tool-neutral guard; see schemas/guard-request.schema.json. Return None to allow or a reason
+    string to deny. Never grants extra permission. An unknown role or action is an error, so each
+    adapter fails closed instead of letting a call through."""
+    role, action = request.get("role"), request.get("action")
+    if role not in ROLES:
+        raise OrchestraError(f"unknown role: {role}")
+    if action not in GUARD_ACTIONS:
+        raise OrchestraError(f"unknown action: {action}")
+    config = config or load_config(project)
+    root = Path(project).resolve()
 
     def rel(p):
         if os.name == "nt" and p[:1] in ("/", "\\"):
@@ -972,14 +997,14 @@ def guard_decision(event, project, config=None):
         except ValueError:
             return None
 
-    path_arg = args.get("file_path") or args.get("path")
+    path_arg = request.get("path")
     if path_arg:
         r = rel(path_arg)
         if r is None:
             return "path is outside the project"
         if is_restricted(r, config):
             return "path is a restricted resource"
-    if tool in ("Edit", "Write", "NotebookEdit"):
+    if action == "write":
         if role not in ("developer", "qa"):
             return f"{role} is read-only"
         scope_file = root / ".orchestra/scope.json"
@@ -991,10 +1016,10 @@ def guard_decision(event, project, config=None):
             return "file is outside the task's allowed scope"
         if role == "qa" and not re.search(r"(^|/)(tests?|__tests__|spec)/|(_test|\.test|\.spec)\.|test_", r):
             return "qa may only modify test files"
-    if tool == "Bash":
+    if action == "shell":
         if role in ("planner", "architect", "challenger"):
             return f"{role} has no shell access"
-        cmd = args.get("command", "")
+        cmd = request.get("command") or ""
         for pat in config["denied_commands"]:
             if re.search(pat, cmd):
                 return f"command matches denied pattern: {pat}"
@@ -1016,7 +1041,7 @@ def guard_decision(event, project, config=None):
             return "senior-reviewer may only run read-only git commands"
         if re.search(r"(^|[\s;&|])(cat|less|head|tail|cp|mv)\s+\S*(\.env|id_rsa|\.pem|\.ssh|\.aws)", cmd):
             return "command touches a restricted resource"
-    if tool in ("WebFetch", "WebSearch"):
+    if action == "network":
         return "network tools are not available to Orchestra agents"
     return None
 

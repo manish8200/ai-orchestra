@@ -9,7 +9,9 @@ user ── /ai-orchestra:orchestra ──> main session (skill) ──Agent─�
                                                          │
                                                          └── <project>/.orchestra/{state,checkpoints,context,scope.json}
 ```
-Modules (`skills/orchestra/scripts/orchestra_lib.py`): state machine and `Workflow` (tasks, dependency graph, scope-aware ready set, approvals, objections, checkpoints, resume), `validate_task/result`, retry (`classify_failure`, `decide_retry`, `remediation_task`, `backoff`), `evaluate_gates`, profiles, `ContextStore`, `guard_decision`, `report`. `orchestra_cli.py` exposes them; the six helpers are bash wrappers that find Python 3.10+ (`_python.sh`) and fix which subcommands they may run. Data contracts: `schemas/`.
+Modules (`skills/orchestra/scripts/orchestra_lib.py`): state machine and `Workflow` (tasks, dependency graph, scope-aware ready set, approvals, objections, checkpoints, resume), `validate_task/result`, retry (`classify_failure`, `decide_retry`, `remediation_task`, `backoff`), `evaluate_gates`, profiles, `ContextStore`, the guard (`guard_check`, with `claude_guard_request` and `guard_decision` as the Claude Code adapter), `report`. `orchestra_cli.py` exposes them; the six helpers are bash wrappers that find Python 3.10+ (`_python.sh`) and fix which subcommands they may run. Data contracts: `schemas/`.
+
+Guard: `guard_check` takes a tool-neutral request (`schemas/guard-request.schema.json`: role, action, path, command) and returns a deny reason or nothing. Supporting another agent tool means an adapter that turns its hook event into that request and the reason into its deny response; the rules stay in one place. An unknown role or action raises, so a broken adapter fails closed.
 
 Agent boundaries: planner, architect, challenger read only; reviewer read plus read-only git; executor runs commands, no edits; developer edits inside `.orchestra/scope.json`; QA edits test files only.
 

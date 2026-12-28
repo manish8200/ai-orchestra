@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The guard's rules are in a tool-neutral `guard_check` that takes a role, action, path and command (`schemas/guard-request.schema.json`); the Claude Code hook input is translated by `claude_guard_request`. Behaviour is unchanged.
+
 ## 0.1.2 (2026-12-28)
 
 - Plugin description rewritten to match the directory summary.
