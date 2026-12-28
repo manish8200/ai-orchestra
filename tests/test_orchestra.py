@@ -576,6 +576,36 @@ class TestGuard(Base):
         out = io.StringIO()
         self.assertEqual(guard.main(io.StringIO("not json"), out), 2)
 
+    def test_claude_events_become_guard_requests(self):
+        req = lib.claude_guard_request
+        self.assertEqual(req(self.ev("developer", "Edit", file_path="src/a.py")),
+                         {"role": "developer", "action": "write", "path": "src/a.py", "command": None})
+        self.assertEqual(req(self.ev("executor", "Bash", command="make test")),
+                         {"role": "executor", "action": "shell", "path": None, "command": "make test"})
+        self.assertEqual(req(self.ev("qa", "Grep", path="src", pattern="x"))["action"], "other")
+        self.assertEqual(req(self.ev("planner", "WebSearch", query="x"))["action"], "network")
+        e = self.ev("developer", "Edit", file_path="src/a.py"); e["agent_type"] = "general-purpose"
+        self.assertIsNone(req(e))
+
+    def test_guard_check_is_tool_neutral(self):
+        self.set_scope(developer=["src/**"])
+        check = lambda **r: lib.guard_check({"path": None, "command": None, **r}, self.proj)  # noqa: E731
+        self.assertIsNone(check(role="developer", action="write", path="src/a.py"))
+        self.assertEqual(check(role="developer", action="write", path="docs/a.md"), "file is outside the task's allowed scope")
+        self.assertEqual(check(role="architect", action="shell", command="ls"), "architect has no shell access")
+        self.assertEqual(check(role="qa", action="other", path=".env"), "path is a restricted resource")
+        self.assertIsNotNone(check(role="executor", action="network"))
+
+    def test_unknown_role_or_action_fails_closed(self):
+        for r in ({"role": "admin", "action": "other"}, {"role": "developer", "action": "delete"}, {}):
+            with self.assertRaises(lib.OrchestraError):
+                lib.guard_check(r, self.proj)
+
+    def test_guard_request_schema_matches_code(self):
+        schema = json.loads((ROOT / "schemas/guard-request.schema.json").read_text(encoding="utf-8"))["properties"]
+        self.assertEqual(schema["role"]["enum"], lib.ROLES)
+        self.assertEqual(tuple(schema["action"]["enum"]), lib.GUARD_ACTIONS)
+
 
 class TestCLI(Base):
     def cli(self, *args, stdin=None, tool="workflow-state"):

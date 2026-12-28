@@ -1151,12 +1151,14 @@ def agent_role(agent_type):
     return role if role in ROLES else None
 
 
-def guard_decision(event, project, config=None):
-    """Return None to allow or a reason string to deny. Never grants extra permission."""
-    config = config or load_config(project)
+GUARD_ACTIONS = ("write", "shell", "network", "other")
+CLAUDE_ACTIONS = {"Edit": "write", "Write": "write", "NotebookEdit": "write", "Bash": "shell",
+                  "WebFetch": "network", "WebSearch": "network"}
+
+
+def claude_guard_request(event):
+    """Guard request for a Claude Code PreToolUse event, or None when no Orchestra agent made the call."""
     role = agent_role(event.get("agent_type"))
-    tool, args = event.get("tool_name", ""), event.get("tool_input") or {}
-    root = Path(project).resolve()
     if role is None:
         return None
     if (root / ".orchestra/state").is_dir():
@@ -1190,14 +1192,14 @@ def guard_decision(event, project, config=None):
         except ValueError:
             return None
 
-    path_arg = args.get("file_path") or args.get("path")
+    path_arg = request.get("path")
     if path_arg:
         r = rel(path_arg)
         if r is None:
             return "path is outside the project"
         if is_restricted(r, config):
             return "path is a restricted resource"
-    if tool in ("Edit", "Write", "NotebookEdit"):
+    if action == "write":
         if role not in ("developer", "qa"):
             return f"{role} is read-only"
         scope_file = root / ".orchestra/scope.json"
@@ -1209,10 +1211,10 @@ def guard_decision(event, project, config=None):
             return "file is outside the task's allowed scope"
         if role == "qa" and not re.search(r"(^|/)(tests?|__tests__|spec)/|(_test|\.test|\.spec)\.|test_", r):
             return "qa may only modify test files"
-    if tool == "Bash":
+    if action == "shell":
         if role in ("planner", "architect", "challenger"):
             return f"{role} has no shell access"
-        cmd = args.get("command", "")
+        cmd = request.get("command") or ""
         for pat in config["denied_commands"]:
             if re.search(pat, cmd):
                 return f"command matches denied pattern: {pat}"

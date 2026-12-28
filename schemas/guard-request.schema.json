@@ -1,0 +1,7 @@
+{"$schema":"http://json-schema.org/draft-07/schema#","title":"Orchestra guard request",
+ "description":"Tool-neutral input to guard_check. Each agent tool's adapter builds one from its own hook event and sends no request when the call is not from an Orchestra agent.",
+ "type":"object","required":["role","action"],
+ "properties":{"role":{"enum":["planner","architect","developer","executor","challenger","qa","senior-reviewer"]},
+ "action":{"enum":["write","shell","network","other"],"description":"write: edits a file; shell: runs a command; network: fetches or searches the web; other: anything else, such as a read"},
+ "path":{"type":["string","null"],"description":"file or directory the call names, as the tool sent it"},
+ "command":{"type":["string","null"],"description":"shell command line, for action shell"}}}
