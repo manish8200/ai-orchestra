@@ -37,6 +37,7 @@ class TestManifests(unittest.TestCase):
         entry = [p for p in market["plugins"] if p["name"] == lib.PLUGIN]
         self.assertEqual(len(entry), 1)
         self.assertEqual(entry[0]["source"], "./")
+        self.assertEqual(entry[0]["version"], plugin["version"])
         self.assertIn("name", market["owner"])
 
     def test_hook_runs_the_guard_for_every_tool(self):
@@ -45,6 +46,7 @@ class TestManifests(unittest.TestCase):
         self.assertEqual(hooks[0]["matcher"], ".*")
         cmd = hooks[0]["hooks"][0]
         self.assertEqual((cmd["type"], cmd["shell"]), ("command", "bash"))
+        self.assertEqual(cmd["onFailure"], "block")
         self.assertIn('"${CLAUDE_PLUGIN_ROOT}/hooks/guard.sh"', cmd["command"])
         self.assertTrue((ROOT / "hooks/guard.sh").is_file())
 

@@ -126,7 +126,7 @@ class TestTasks(Base):
 
     def test_attempt_limit(self):
         self.wf.add_tasks([task("a")])
-        for _ in range(3):
+        for _ in range(4):
             self.wf.start_task("a"); self.wf.data["tasks"]["a"]["status"] = "retry"
         with self.assertRaisesRegex(lib.OrchestraError, "attempts"):
             self.wf.start_task("a")
@@ -225,12 +225,13 @@ class TestRetry(Base):
         self.assertIn("repeated", d["reason"])
 
     def test_max_attempts_escalates(self):
-        self.wf.data["tasks"]["a"]["attempts"] = 3
+        self.wf.data["tasks"]["a"]["attempts"] = 4
         self.assertEqual(lib.decide_retry(self.wf, "a", "timeout")["action"], "escalate")
 
     def test_unsafe_and_destructive_never_retried(self):
         self.assertEqual(lib.decide_retry(self.wf, "a", "Orchestra guard: denied")["action"], "escalate")
         self.assertEqual(lib.decide_retry(self.wf, "a", "timeout", destructive=True)["action"], "stop")
+        self.assertEqual(self.wf.data["tasks"]["a"]["status"], "blocked")
 
     def test_remediation_task_contents(self):
         lib.decide_retry(self.wf, "a", "compile error one")
@@ -252,7 +253,10 @@ class TestResume(Base):
         info = wf2.resume()
         self.assertEqual(info["interrupted"], ["a"])
         self.assertTrue(info["repo_changed_since_checkpoint"])
-        self.assertEqual(wf2.data["tasks"]["a"]["status"], "retry")
+        self.assertEqual(wf2.data["tasks"]["a"]["status"], "unknown")
+        with self.assertRaises(lib.OrchestraError):
+            wf2.start_task("a")
+        wf2.record_approval(wf2.approval_scope(wf2.data["tasks"]["a"]), note="test stub proved no effect")
         wf2.start_task("a")
         self.assertEqual(wf2.data["tasks"]["a"]["attempts"], 2)
 
@@ -298,7 +302,8 @@ class TestGates(Base):
 
     def test_failed_build_not_success(self):
         full_success(self)
-        self.wf.data["evidence"].append({"task": "exe", "kind": "build", "command": "make", "exit_code": 2})
+        self.wf.data["evidence"].append({"task": "exe", "operation_id": self.wf.data["tasks"]["exe"]["operation_id"],
+                                        "kind": "build", "command": "make", "exit_code": 2})
         v, g = lib.evaluate_gates(self.wf)
         self.assertEqual(v, "PARTIALLY_COMPLETED")
         self.assertIn("build", lib.report(self.wf))
@@ -624,8 +629,9 @@ class TestCLI(Base):
         self.assertEqual(self.cli("add-tasks", "-", stdin=tasks)[0], 0)
         self.assertEqual(self.cli("transition", "IMPLEMENTING")[0], 0)
         self.assertEqual(self.cli("ready")[1]["ready"], ["t1"])
-        self.cli("start", "t1")
-        self.assertEqual(self.cli("finish", "t1", "-", stdin=json.dumps(result("t1", files=["src/a.py"])))[0], 0)
+        _, started, _ = self.cli("start", "t1")
+        self.assertEqual(self.cli("finish", "t1", "-", "--operation-id", started["operation_id"],
+                                  stdin=json.dumps(result("t1", files=["src/a.py"])))[0], 0)
         code, o, _ = self.cli("gates")
         self.assertNotEqual(o["verdict"], "SUCCESS")
         self.assertIn("WHAT", self.cli("report")[1])

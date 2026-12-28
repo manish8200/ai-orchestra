@@ -200,7 +200,10 @@ stateDiagram-v2
     running --> failed: finish, status failed
     running --> blocked: finish, status blocked
     running --> needs_input: finish, status needs_input
-    running --> retry: result rejected, technical retry, or resume
+    running --> retry: result rejected or technical retry
+    running --> unknown: interrupted
+    retry --> awaiting_retry_approval: cap or repeated failure
+    awaiting_retry_approval --> running: consume one exact approval
     running --> failed: result rejected on the last attempt
     retry --> running: start
 ```
@@ -217,7 +220,7 @@ Scheduling (`ready`):
 - a task is ready when it is pending and all its dependencies are `done`
 - at most `max_concurrent_agents` (3) run at once
 - two writer tasks (developer or QA) whose allowed paths overlap never run together
-- `start` refuses after `max_attempts_per_task` (3)
+- `start` refuses after initial + 3 regular or 5 reasoning retries unless a current, single-use human retry approval is consumed
 
 **Result contract** (agent → orchestrator, [`schemas/result.schema.json`](../schemas/result.schema.json)): `task_id`, `agent`, `status`, `summary`, `findings`, `decisions`, `evidence`, `files_affected`, `blocking_issues`, `next_action`, `confidence_limits`.
 
@@ -232,7 +235,7 @@ Checked by `validate-result` and again by `finish`:
 
 Severities are matched without regard to case, and `INFO` is read as `INFORMATIONAL`.
 
-A rejected result counts as a failed attempt: `finish` puts the task back to `retry` (or `failed` once its attempts are used up) and logs the reason, so the orchestrator can start it again with the rejection as `previous_failure`. `finish` only accepts a running task.
+A rejected result counts as a failed attempt: `finish` puts the task back to `retry` (or `awaiting_retry_approval` once its attempts are used up) and logs the reason, so the orchestrator can start it again with the rejection as `previous_failure`. `finish` only accepts a running task.
 
 ### The agents
 
@@ -297,7 +300,7 @@ flowchart TD
     C -- yes --> X[escalate to you]
     C -- no --> D{Same fingerprint<br/>seen before?}
     D -- yes --> X
-    D -- no --> E{3 attempts used?}
+    D -- no --> E{Retry cap reached?}
     E -- yes --> X
     E -- no --> F{Technical failure?<br/>timeout, 429, 5xx, reset}
     F -- yes --> T[retry_technical<br/>same task after backoff]
@@ -387,7 +390,7 @@ A PLAN_ONLY run writes no code, but the build gate still expects executor eviden
 ## Pause, resume and cancel
 
 - **Pause**: `transition PAUSED` from any active state.
-- **Resume**: `resume` puts running tasks back to `retry` (the interrupted attempt still counts, so no free retries) or `failed` if attempts are used up, compares the tree with the last checkpoint and reports drift, and returns a paused workflow to the state it was in. Side effects of an interrupted task are not rolled back; check the event log first.
+- **Resume**: `resume` marks interrupted tasks `unknown`, retains operation IDs and attempt counters, and compares the tree with the last checkpoint. Never automatically replay an unknown operation. Independently reconcile it, and only if evidence shows no effect completed, obtain one human reconciliation approval with the exact scope. Otherwise stop. At the cap, a separate retry approval is required. Approvals are scoped to current run/task/policy/checkpoint/source/revision and consumed atomically by the CLI start. The CLI finish call requires the operation ID returned by start.
 - **Cancel**: `transition CANCELLED`.
 - **Timeout**: `status` reports `timed_out` after `workflow_timeout_seconds` (2 h); nothing stops the run.
 
