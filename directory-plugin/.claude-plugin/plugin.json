@@ -1,0 +1,15 @@
+{
+  "name": "engineering-workflow-guide",
+  "version": "0.1.0",
+  "description": "A skill for planning, coordinating, and validating engineering work.",
+  "author": {
+    "name": "HaritTech"
+  },
+  "license": "Apache-2.0",
+  "keywords": [
+    "engineering",
+    "workflow",
+    "planning",
+    "quality"
+  ]
+}

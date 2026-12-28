@@ -15,8 +15,5 @@
     "quality-gates",
     "workflow",
     "subagents"
-  ],
-  "network": {
-    "hosts": []
-  }
+  ]
 }
