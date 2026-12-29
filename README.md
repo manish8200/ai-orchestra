@@ -2,10 +2,20 @@
 
 A multi-agent engineering workflow for Claude Code. `/ai-orchestra:orchestra <requirement>` plans, designs, challenges, implements, builds, tests and independently reviews a change using seven specialized subagents. State, approvals, retries, quality gates and reports are deterministic Python (standard library only), and a guard hook limits what each agent may touch.
 
-- [Requirements](#requirements) · [Install](#install) · [Use](#use)
+- [Works with](#works-with) · [Requirements](#requirements) · [Install](#install) · [Use](#use)
 - [How it works](#how-it-works) · [Workflow](#workflow) · [Profiles](#profiles) · [Agents](#agents)
 - [Approvals](#approvals) · [Failures and retries](#failures-and-retries) · [Quality gates](#quality-gates)
 - [Files it writes](#files-it-writes) · [Configure](#configure) · [Security](#security) · [Develop](#develop)
+
+## Works with
+
+| Tool | Role |
+|---|---|
+| [AISOC](https://www.npmjs.com/package/@manish8200/aisoc) | Protect: keeps secrets, personal data and protected files out of what AI coding tools send to their model |
+| AI Orchestra | Build: runs a change through guarded agents and quality gates |
+| [Orchestra Review](https://github.com/manish8200/Orchestra-Review) (alpha) | Review: shows the evidence behind a run before a person approves it |
+
+Each tool works on its own.
 
 ## Requirements
 - Claude Code 2.1.328 or later (required for manifest network metadata; fail-closed PreToolUse requires 2.1.295+)
