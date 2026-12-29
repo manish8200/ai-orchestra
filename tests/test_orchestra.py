@@ -587,6 +587,40 @@ class TestGuard(Base):
         e = self.ev("developer", "Edit", file_path="src/a.py"); e["agent_type"] = "general-purpose"
         self.assertIsNone(req(e))
 
+    def test_mcp_tools_keep_network_denial_after_normalization(self):
+        event = self.ev("executor", "mcp__local__query", query="synthetic")
+        self.assertEqual(lib.claude_guard_request(event)["action"], "network")
+        self.assertTrue(self.denied(event))
+
+    def test_malformed_known_agent_requests_fail_closed(self):
+        for event in (self.ev("developer", "Write"),
+                      self.ev("executor", "Bash", command=123),
+                      self.ev("developer", "Read", file_path=["src/a.py"])):
+            self.assertEqual(self.run_guard(event), (2, None))
+        for request in ({"role": "developer", "action": "write"},
+                        {"role": "executor", "action": "shell", "command": []}):
+            with self.assertRaises(lib.OrchestraError):
+                lib.guard_check(request, self.proj)
+
+    def test_claude_guard_rejects_malformed_tool_input_before_normalization(self):
+        for malformed in ([], False, 0, "", None, ["src"]):
+            with self.subTest(malformed=malformed):
+                event = self.ev("qa", "Read")
+                event["tool_input"] = malformed
+                self.assertEqual(self.run_guard(event), (2, None))
+        event = self.ev("qa", "Read")
+        del event["tool_input"]
+        self.assertEqual(self.run_guard(event), (2, None))
+        for field in ("file_path", "path"):
+            for malformed in ([], False, 0):
+                with self.subTest(field=field, malformed=malformed):
+                    event = self.ev("qa", "Grep", file_path="src/a.py", path="src")
+                    event["tool_input"][field] = malformed
+                    self.assertEqual(self.run_guard(event), (2, None))
+        self.assertEqual(self.run_guard(self.ev("qa", "Glob")), (0, None))
+        self.assertEqual(lib.claude_guard_request(self.ev("qa", "Grep", file_path=None, path="src"))["path"], "src")
+        self.assertEqual(lib.claude_guard_request(self.ev("qa", "Grep", file_path="", path="src"))["path"], "src")
+
     def test_guard_check_is_tool_neutral(self):
         self.set_scope(developer=["src/**"])
         check = lambda **r: lib.guard_check({"path": None, "command": None, **r}, self.proj)  # noqa: E731
