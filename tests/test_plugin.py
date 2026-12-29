@@ -125,6 +125,22 @@ class TestLaunchers(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(json.loads(p.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
 
+    def test_guard_launcher_allows_no_extra_permission_and_denies_mcp(self):
+        allowed = self.bash(ROOT / "hooks/guard.sh", stdin=self.event("ai-orchestra:orchestra-executor", "Bash", command="python -m unittest"))
+        self.assertEqual((allowed.returncode, allowed.stdout), (0, b""), allowed.stderr)
+        denied = self.bash(ROOT / "hooks/guard.sh", stdin=self.event("ai-orchestra:orchestra-qa", "mcp__local__query", query="synthetic"))
+        self.assertEqual(denied.returncode, 0, denied.stderr)
+        self.assertEqual(json.loads(denied.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_guard_launcher_rejects_malformed_known_agent_input(self):
+        event = json.loads(self.event("ai-orchestra:orchestra-qa", "Read"))
+        event["tool_input"] = []
+        bad = self.bash(ROOT / "hooks/guard.sh", stdin=json.dumps(event))
+        self.assertEqual((bad.returncode, bad.stdout), (2, b""), bad.stderr)
+        event["tool_name"], event["tool_input"] = "Glob", {}
+        good = self.bash(ROOT / "hooks/guard.sh", stdin=json.dumps(event))
+        self.assertEqual((good.returncode, good.stdout), (0, b""), good.stderr)
+
     @unittest.skipUnless(os.name == "nt", "backslash paths only reach the hook on Windows")
     def test_guard_with_backslash_plugin_root(self):
         script = str(ROOT / "hooks/guard.sh").replace("/", "\\")

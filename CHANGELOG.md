@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The guard's rules are in a tool-neutral `guard_check` that takes a role, action, path and command (`schemas/guard-request.schema.json`); the Claude Code hook input is translated by `claude_guard_request`. Behaviour is unchanged.
+- The guard's rules are in a tool-neutral `guard_check` that takes a role, action, path and command (`schemas/guard-request.schema.json`); the Claude Code hook input is translated by `claude_guard_request`. Restore the Claude hook adapter and complete the shared rule entry point; malformed known-agent requests fail closed.
 ## 0.2.0
 
 - Durable regular/reasoning retry ceilings; exact one-attempt retry approvals, serialized CLI mutations and operation IDs.

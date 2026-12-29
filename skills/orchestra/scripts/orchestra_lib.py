@@ -1161,6 +1161,35 @@ def claude_guard_request(event):
     role = agent_role(event.get("agent_type"))
     if role is None:
         return None
+    tool = event.get("tool_name", "")
+    args = event.get("tool_input")
+    if not isinstance(tool, str) or not tool or not isinstance(args, dict):
+        raise OrchestraError("invalid Claude guard event")
+    for field in ("file_path", "path"):
+        value = args.get(field)
+        if value is not None and not isinstance(value, str):
+            raise OrchestraError(f"invalid Claude guard {field}")
+    action = "network" if tool.startswith("mcp__") else CLAUDE_ACTIONS.get(tool, "other")
+    return {"role": role, "action": action, "path": args.get("file_path") or args.get("path"),
+            "command": args.get("command") if action == "shell" else None}
+
+
+def guard_check(request, project, config=None):
+    """Tool-neutral deny decision. Invalid requests raise; adapters must fail closed."""
+    if not isinstance(request, dict):
+        raise OrchestraError("invalid guard request")
+    role, action = request.get("role"), request.get("action")
+    if role not in ROLES or action not in GUARD_ACTIONS:
+        raise OrchestraError("unknown guard role or action")
+    for field in ("path", "command"):
+        if request.get(field) is not None and not isinstance(request[field], str):
+            raise OrchestraError(f"invalid guard {field}")
+    if action == "write" and not request.get("path"):
+        raise OrchestraError("guard write request requires path")
+    if action == "shell" and not request.get("command"):
+        raise OrchestraError("guard shell request requires command")
+    root = Path(project).resolve()
+    config = config or load_config(project)
     if (root / ".orchestra/state").is_dir():
         try:
             active = Workflow.latest(root)
@@ -1236,9 +1265,15 @@ def claude_guard_request(event):
             return "senior-reviewer may only run read-only git commands"
         if re.search(r"(^|[\s;&|])(cat|less|head|tail|cp|mv)\s+\S*(\.env|id_rsa|\.pem|\.ssh|\.aws)", cmd):
             return "command touches a restricted resource"
-    if tool in ("WebFetch", "WebSearch") or tool.startswith("mcp__"):
+    if action == "network":
         return "network tools are not available to Orchestra agents"
     return None
+
+
+def guard_decision(event, project, config=None):
+    """Claude Code adapter; maintain the existing hook and direct-call contract."""
+    request = claude_guard_request(event)
+    return None if request is None else guard_check(request, project, config)
 
 
 # --------------------------------------------------------------------------- report
