@@ -1,8 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.2.1
 
-- The guard's rules are in a tool-neutral `guard_check` that takes a role, action, path and command (`schemas/guard-request.schema.json`); the Claude Code hook input is translated by `claude_guard_request`. Restore the Claude hook adapter and complete the shared rule entry point; malformed known-agent requests fail closed.
+- Restore the Claude Code guard adapter and tool-neutral shared rule evaluator, retaining role, scope, halted-workflow, retry/recovery and network restrictions.
+- Reject malformed known-agent tool requests and retain fail-closed behavior.
+- Add adapter, core and real hook-launcher regression coverage.
+
 ## 0.2.0
 
 - Durable regular/reasoning retry ceilings; exact one-attempt retry approvals, serialized CLI mutations and operation IDs.

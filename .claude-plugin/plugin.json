@@ -1,6 +1,6 @@
 {
   "name": "ai-orchestra",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Run a code change through seven subagents: planner, architect, challenger, developer, executor, QA and senior reviewer. A hook limits each agent to its own files and commands, you approve the plan, and the change is finished only when the build, test, security and review checks pass.",
   "author": {
     "name": "HaritTech"

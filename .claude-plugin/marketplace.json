@@ -9,7 +9,7 @@
       "name": "ai-orchestra",
       "source": "./",
       "description": "Multi-agent engineering workflow with guarded subagents and deterministic quality gates.",
-      "version": "0.2.0"
+      "version": "0.2.1"
     }
   ]
 }
