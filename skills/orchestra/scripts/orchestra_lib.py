@@ -1133,11 +1133,39 @@ class ContextStore:
 
 _REDIRECT = re.compile(r"(?:^|[^<>&\d])\d*(?:&>>?|>>?)(?![&>(])\s*([^\s;&|<>()]+)")
 _TEE = re.compile(r"\btee\b((?:\s+[^\s;&|<>()]+)+)")
+_SHELL_PART = re.compile(r"""'[^']*'|"(?:[^"\\`$]|\\.|\$(?![({]))*"|\\.|[^'"\\]""", re.S)
+_NODE_EVAL = re.compile(r"(?:timeout \d+[smhd]? )?node(?: --?[\w-]+(?:=[\w./:-]+)?)* (?:-e|-p|-pe|--eval|--print)")
+
+
+def _without_node_scripts(cmd):
+    """Blank quoted `node -e` scripts, where `>` is JavaScript. Substitutions, heredocs and comments
+    change how the shell reads quotes, so a command that uses them is returned unchanged."""
+    out, words, word, pos = [], [], "", 0
+    while pos < len(cmd):
+        m = _SHELL_PART.match(cmd, pos)
+        if not m:
+            return cmd
+        part, pos = m.group(), m.end()
+        following = cmd[pos:pos + 1]
+        if part == "`" or part == "$" and following in tuple("({'\"") or part == "<" == following or part == "#" and not word:
+            return cmd
+        if part[0] in "'\"" and not word and _NODE_EVAL.fullmatch(" ".join(words)) and (not following or following in " \t\n;&|)"):
+            word, part = part, "''"
+        elif part in tuple(" \t\n;&|()"):
+            words = words + [word] if word else words
+            word = ""
+            if part not in " \t":
+                words = []
+        else:
+            word += part
+        out.append(part)
+    return "".join(out)
 
 
 def shell_write_targets(cmd):
     """Files a shell command writes through redirection or tee. Other write paths
     (sed -i, cp, interpreters) are not parsed; see LIMITATIONS.md."""
+    cmd = _without_node_scripts(cmd)
     targets = [m.group(1) for m in _REDIRECT.finditer(cmd)]
     for m in _TEE.finditer(cmd):
         targets += [a for a in m.group(1).split() if not a.startswith("-")]

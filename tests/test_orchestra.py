@@ -553,6 +553,24 @@ class TestGuard(Base):
         self.assertTrue(self.denied(self.ev("executor", "Bash", command="make test > build.log")))
         self.assertFalse(self.denied(self.ev("executor", "Bash", command="make test 2>&1; echo EXIT=$?")))
 
+    def test_node_scripts_are_not_shell_writes(self):
+        self.set_scope(qa=["tests/**"])
+        for cmd in ("node -e 'xs.map(x => console.log(x))'", "node -e \"if (n > 3) run(() => f())\"",
+                    "cd pkg && node --input-type=module -e 'const f = x => `${x}`; f(1)' 2>&1; git status",
+                    "timeout 10 node -p '[1].filter(x => x >= 1)'"):
+            for role in ("qa", "executor"):
+                self.assertFalse(self.denied(self.ev(role, "Bash", command=cmd)), cmd)
+
+    def test_writes_around_node_scripts_are_still_denied(self):
+        for cmd in ("node -e 'x => y' > out.txt", "node -e 'x => y'>>out.txt", "node -e 'x => y' | tee out.txt",
+                    "node -e x => out.txt", "echo => out.txt", "echo 'a' => out.txt",
+                    "node -e \"$(echo a => out.txt)\"", "node -e \"`echo a => out.txt`\"",
+                    "eval node -e 'a => out.txt'", "bash -c 'echo a => out.txt'",
+                    "echo \"node -e '\" => out.txt \"'\"", "echo a # node -e '\necho => out.txt\n#'",
+                    "cat <<X\nnode -e '\nX\necho => out.txt\n: '", "echo $'\\'' ; node -e ' => out.txt '",
+                    "node -e 'x => y' && echo a > out.txt"):
+            self.assertTrue(self.denied(self.ev("executor", "Bash", command=cmd)), cmd)
+
     @unittest.skipUnless(os.name == "nt", "Git Bash paths only apply on Windows")
     def test_git_bash_paths(self):
         self.set_scope(developer=["src/**"])

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2
+
+- The guard no longer reads `=>` or `>` inside a quoted `node -e` script as a shell write, which blocked read-only checks in JavaScript projects. Redirects outside the script are still checked.
+
 ## 0.2.1
 
 - Restore the Claude Code guard adapter and tool-neutral shared rule evaluator, retaining role, scope, halted-workflow, retry/recovery and network restrictions.
